@@ -148,3 +148,14 @@ test('Enterprise SOAR upgrades present: Slack + Jira/Linear + Credentials + Link
   assert.ok(dlqTypes.includes('n8n-nodes-base.postgres'), 'DLQ must have PostgreSQL insert node');
   assert.ok(dlqTypes.includes('n8n-nodes-base.googleSheets'), 'DLQ must have Google Sheets append node');
 });
+
+test('Web Dashboard UI embedded JavaScript compiles cleanly and includes Akash Jadon footer link', () => {
+  const { DASHBOARD_HTML } = require('../server');
+  const scriptMatch = DASHBOARD_HTML.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, 'Dashboard HTML must contain <script>');
+  assert.doesNotThrow(() => {
+    new vm.Script(scriptMatch[1], { filename: 'server.js:DASHBOARD_HTML' });
+  }, 'Browser script inside DASHBOARD_HTML must compile with zero JS syntax errors');
+  assert.ok(DASHBOARD_HTML.includes('https://akashworks.online'), 'Footer portfolio link present');
+  assert.ok(DASHBOARD_HTML.includes('Akash Jadon'), 'Footer branding present');
+});

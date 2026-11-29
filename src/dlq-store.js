@@ -153,6 +153,13 @@ class EnterpriseStore {
     return fs.readFileSync(this.csvPath, 'utf8');
   }
 
+  reset() {
+    this.db.exec('DELETE FROM soc_dead_letter_queue; DELETE FROM soc_audit_executions;');
+    for (const p of [this.csvPath, this.dlqJsonlPath, this.sheetsAuditPath]) {
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    }
+  }
+
   close() {
     this.db.close();
   }

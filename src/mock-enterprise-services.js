@@ -94,8 +94,8 @@ class MockEnterpriseServices {
       };
     }
 
-    const isLsass = lower.includes('lsass') || lower.includes('procdump') || lower.includes('92200');
-    const isDos = lower.includes('goldeneye') || lower.includes('dos') || lower.includes('86601');
+    const isLsass = (lower.includes('lsass') || lower.includes('procdump') || lower.includes('92200')) && !lower.includes('goldeneye') && !lower.includes('86601');
+    const isDos = lower.includes('goldeneye') || lower.includes('86601') || lower.includes('direct network flood');
     const isBurst = lower.includes('burst') || lower.includes('brute_force') || lower.includes('password_spray');
 
     // Extract first public IP / hash mentioned in telemetry
@@ -307,16 +307,24 @@ class MockEnterpriseServices {
             const parts = url.pathname.split('/');
             const type = parts[5] || 'domain';
             const indicator = decodeURIComponent(parts[6] || 'invalid.localhost');
-            const clean = indicator === 'invalid.localhost' || indicator.includes('windowsupdate');
+            const lowerInd = indicator.toLowerCase();
+            const clean = indicator === 'invalid.localhost' || lowerInd.includes('windowsupdate');
+            const isC2Dropper = lowerInd.includes('evil-infra') || lowerInd.includes('lsass');
+            const pulseName = isC2Dropper
+              ? 'LSASS Dumper & C2 Campaign 2026'
+              : 'Automated HTTP Flood & Scanning Infrastructure';
+            const malwareFams = isC2Dropper
+              ? [{ display_name: 'Mimikatz/ProcDump' }]
+              : [{ display_name: 'GoldenEye-HTTP-Flooder' }];
             return sendJson(200, {
               indicator,
               type,
               pulse_info: {
                 count: clean ? 0 : 7,
                 pulses: clean ? [] : [
-                  { name: 'LSASS Dumper & C2 Campaign 2026', tags: ['lsass', 'c2', 'apt'], malware_families: [{ display_name: 'Mimikatz/ProcDump' }], adversary: 'APT-Sim' }
+                  { name: pulseName, tags: isC2Dropper ? ['lsass', 'c2'] : ['dos', 'http-flood'], malware_families: malwareFams, adversary: 'APT-Sim' }
                 ],
-                related: { alienvault: { malware_families: clean ? [] : ['CredentialStealer'], adversary: [] } }
+                related: { alienvault: { malware_families: clean ? [] : [isC2Dropper ? 'CredentialStealer' : 'DoSFlooder'], adversary: [] } }
               }
             });
           }

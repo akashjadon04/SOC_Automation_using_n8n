@@ -4,7 +4,9 @@
   "description": "Autonomous L2 SOC Automation & Enterprise SOAR Pipeline (Wazuh + n8n + 5x Threat Intel + Groq/Gemini Failover + Slack + Jira/Linear + Error Dead-Letter Queue)",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
+    "start": "node server.js --open",
+    "serve": "node server.js",
+    "tour": "./demo.sh --live",
     "test": "node --test tests/*.test.js",
     "audit": "node --test tests/workflow-audit.test.js",
     "bench": "node tests/performance-benchmark.js",

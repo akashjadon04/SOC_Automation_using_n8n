@@ -140,6 +140,8 @@ test('End-to-End Enterprise Flow: Immediate ACK, 5x TI, Groq L2, Slack, Jira, Li
     const sumFail = execFail.outputs['C — SOC Alert Summarizer v6 (Enterprise)'][0];
     assert.equal(sumFail.AUDIT.ai_provider, 'Gemini');
     assert.equal(sumFail.AUDIT.failover_used, true);
+    assert.equal(sumFail.AUDIT.analysis.attack_type, 'GoldenEye HTTP Denial of Service', 'DoS failover must classify as GoldenEye DoS, not LSASS');
+    assert.ok(sumFail.AUDIT.analysis.mitre_mapped.sub_techniques.includes('T1498.001'), 'DoS failover must map T1498.001');
     assert.ok(sumFail.AUDIT.dedup, 'Fallback AUDIT must include dedup metadata');
     assert.ok(sumFail.AUDIT.threat_intel.ip_rep, 'Fallback AUDIT must include ip_rep');
     assert.ok(JSON.stringify(server.mocks.telemetry.slackMessages[0].payload).includes('Failover'));
@@ -201,6 +203,24 @@ test('End-to-End Enterprise Flow: Immediate ACK, 5x TI, Groq L2, Slack, Jira, Li
     const curlJson = JSON.parse(curlOut);
     assert.equal(curlJson.status, 'received');
     await waitForExecutionCount(server, 16);
+
+    // ── 8. ONE-CLICK DASHBOARD TOUR + SESSION RESET ENDPOINTS ───────────────
+    const resetRes = await fetch(`http://127.0.0.1:${server.port}/api/reset`, { method: 'POST' });
+    assert.equal(resetRes.status, 200);
+    assert.equal(server.executions.length, 0, 'Reset must clear executions cleanly');
+
+    const tourRes = await fetch(`http://127.0.0.1:${server.port}/api/demo/tour`, { method: 'POST' });
+    assert.equal(tourRes.status, 200);
+    const tourJson = await tourRes.json();
+    assert.equal(tourJson.completed, 5, '1-click Full Tour completes all 5 enterprise flows');
+
+    const stateRes = await fetch(`http://127.0.0.1:${server.port}/api/state`);
+    const stateJson = await stateRes.json();
+    assert.ok(stateJson.executions.length >= 14, 'Tour populated all 14 executions (lsass+benign+10burst+failover+corrupt)');
+    assert.ok(stateJson.slackMessages.length >= 5, 'Slack Block Kit messages generated across tour');
+    assert.ok(stateJson.jiraIssues.length >= 3, 'Jira incidents created for TRUE_POSITIVE/failover flows');
+    assert.ok(stateJson.linearIssues.length >= 3, 'Linear issues created across tour');
+    assert.equal(stateJson.dlqRecords.length, 1, 'Dead-Letter queue captured corrupted payload in tour');
   } finally {
     await server.stop();
     fs.rmSync(tmpLogs, { recursive: true, force: true });

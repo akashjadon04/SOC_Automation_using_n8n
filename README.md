@@ -19,19 +19,23 @@
 
 You do **not** need a live Wazuh SIEM cluster, cloud Postgres database, or paid SaaS keys to run, verify, and walk through this entire pipeline locally.
 
-### Option A: One-Command Live `curl` Walkthrough (`< 3 seconds`)
+### Option A: One-Button / Single-Command Full Stack Launch (Recommended)
+Double-click **`Start SOC Console.command`** (macOS Finder) OR run a single command to start everything and open the interactive Enterprise Console automatically:
+```bash
+./run.sh
+# or via npm:
+npm start
+```
+Inside the browser console (`http://localhost:5678/`), click **`🚀 1-Click Full 10s Enterprise Tour`** to watch all 5 enterprise flows (`Critical LSASS`, `Benign Ticket Suppression`, `10x Dedup Burst Storm`, `Groq → Gemini Failover`, and `Error Trigger Dead-Letter`) execute live with rendered Slack Block Kit cards, Jira/Linear tickets, SQLite/Postgres DLQ table, and Audit CSV!
+
+### Option B: Instant CLI Live `curl` Walkthrough (`< 3 seconds`)
 Runs the real n8n workflow nodes (`n8n_Workflow_+_Results/soc-enterprise-soar.json`) via the local Node.js VM runtime, posts `@mock-alert.json` via real `curl`, and prints the full step-by-step live execution log:
 ```bash
 ./demo.sh --live
 ```
 
-### Option B: Interactive Live Execution Console + `curl` Trigger
-Start the zero-infrastructure SOAR Server & Execution Inspector on port `5678` (matching production n8n webhooks):
-```bash
-npm start
-# Open Interactive Web Console: http://localhost:5678/
-```
-Then, in another terminal, fire any sample payload with `curl`:
+### Option C: Trigger Endpoints Manually with `curl`
+With the server running (`./run.sh` or `npm run serve`), fire any payload in another terminal:
 ```bash
 # 1. Critical LSASS + C2 Dropper (Full 5x TI + Groq AI + Slack + Jira SEC-xxx + Linear SOC-xxx + CSV)
 curl -X POST http://localhost:5678/webhook/wazuh-critical-groups \
@@ -50,7 +54,7 @@ curl -X POST http://localhost:5678/webhook/wazuh-critical-groups \
   -d @mock-alerts/corrupt-dlq.json
 ```
 
-### Option C: Zero-Dependency Python CLI Simulator
+### Option D: Zero-Dependency Python CLI Simulator
 ```bash
 ./demo.sh
 # Or instant automated benchmark mode:
@@ -110,6 +114,8 @@ Full details in [docs/AUDIT_AND_PERFORMANCE_REPORT.md](docs/AUDIT_AND_PERFORMANC
 ## 📂 Project Structure
 
 ```
+├── Start SOC Console.command           # Double-clickable macOS Finder launcher
+├── run.sh                              # One-command server + browser launcher
 ├── server.js                           # Live Enterprise SOAR Server & Web Inspector (Port 5678)
 ├── mock-alert.json                     # 10s curl Demo: Critical LSASS Dump + C2 Dropper payload
 ├── mock-alerts/                        # Scenario test payloads (DoS, Benign maintenance, Corrupt DLQ)
