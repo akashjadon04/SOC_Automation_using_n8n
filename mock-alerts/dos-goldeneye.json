@@ -1,0 +1,44 @@
+{
+  "timestamp": "2026-11-29T18:35:00.000+0000",
+  "rule": {
+    "level": 13,
+    "description": "DoS GoldenEye HTTP flood detected — high-rate randomised HTTP GET/HEAD exhausting server keep-alive connections",
+    "id": "86601",
+    "mitre": {
+      "id": ["T1498", "T1498.001"],
+      "tactic": ["Impact"],
+      "technique": ["Network Denial of Service", "Direct Network Flood"]
+    },
+    "firedtimes": 4812,
+    "groups": ["ids", "suricata", "dos", "attack", "linux"],
+    "pci_dss": ["6.6", "11.4"],
+    "nist_800_53": ["SC.5", "SI.4"]
+  },
+  "agent": {
+    "id": "001",
+    "name": "ubuntu-edge-gw01",
+    "ip": "10.10.1.5",
+    "labels": {
+      "environment": "production",
+      "criticality": "high"
+    }
+  },
+  "id": "1795973700.86601",
+  "location": "/var/log/suricata/eve.json",
+  "full_log": "Suricata EVE: [1:2018489:4] ET DOS GoldenEye HTTP Flood Detected from 18.219.211.138:44312 to 10.10.1.5:80",
+  "data": {
+    "srcip": "18.219.211.138",
+    "srcport": "44312",
+    "dest_ip": "10.10.1.5",
+    "dest_port": "80",
+    "proto": "TCP",
+    "url": "http://10.10.1.5/api/v1/health?rand=983174",
+    "alert": {
+      "action": "allowed",
+      "signature": "ET DOS GoldenEye HTTP Flood Detected",
+      "signature_id": 2018489,
+      "category": "Attempted Denial of Service",
+      "severity": 1
+    }
+  }
+}

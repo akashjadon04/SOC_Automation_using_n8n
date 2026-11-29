@@ -25,9 +25,13 @@ from datetime import datetime, timezone
 # ─────────────────────────────────────────────────────────────────────
 # CONFIGURATION
 # ─────────────────────────────────────────────────────────────────────
-FALLBACK_WEBHOOK_URL = "http://192.168.0.168:5678/webhook/wazuh-alerts"
-REQUEST_TIMEOUT      = 15
-LOG_FILE             = "/var/ossec/logs/integrations/n8n.log"
+FALLBACK_WEBHOOK_URL = os.environ.get(
+    "N8N_WEBHOOK_URL",
+    "http://localhost:5678/webhook/wazuh-critical-groups"
+)
+REQUEST_TIMEOUT      = int(os.environ.get("WAZUH_N8N_TIMEOUT", "15"))
+DEFAULT_LOG_FILE     = "/var/ossec/logs/integrations/n8n.log"
+LOG_FILE             = os.environ.get("WAZUH_N8N_LOG_FILE", DEFAULT_LOG_FILE)
 # ─────────────────────────────────────────────────────────────────────
 
 
@@ -36,9 +40,21 @@ LOG_FILE             = "/var/ossec/logs/integrations/n8n.log"
 # ══════════════════════════════════════════════════════════════════════
 
 def setup_logging():
-    os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
+    global LOG_FILE
+    try:
+        log_dir = os.path.dirname(LOG_FILE)
+        if log_dir:
+            os.makedirs(log_dir, exist_ok=True)
+        handler = logging.FileHandler(LOG_FILE)
+    except OSError:
+        # Local zero-infrastructure fallback when /var/ossec is absent or non-writable
+        local_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "logs")
+        os.makedirs(local_dir, exist_ok=True)
+        LOG_FILE = os.path.join(local_dir, "custom-n8n.log")
+        handler = logging.FileHandler(LOG_FILE)
+
     logging.basicConfig(
-        filename=LOG_FILE,
+        handlers=[handler],
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S"

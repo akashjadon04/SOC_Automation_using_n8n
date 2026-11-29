@@ -1,0 +1,8 @@
+# Runtime logs, SQLite DBs & local secrets
+logs/
+*.db
+*.sqlite
+*.jsonl
+.env
+node_modules/
+.DS_Store

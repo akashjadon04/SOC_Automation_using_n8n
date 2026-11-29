@@ -1,0 +1,260 @@
+/**
+ * ═══════════════════════════════════════════════════════════════════════════════
+ * TEST SUITE 3: END-TO-END ENTERPRISE SOAR, FAILOVER, DEDUP, DLQ & CURL TESTS
+ * Architected & Engineered by Akash Jadon (https://akashworks.online)
+ * ═══════════════════════════════════════════════════════════════════════════════
+ */
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const execFileAsync = promisify(execFile);
+
+const { EnterpriseSOARServer } = require('../server');
+const { N8nWorkflowExecutor } = require('../src/n8n-vm-runner');
+
+const ROOT = path.resolve(__dirname, '..');
+
+async function waitForExecutionCount(server, expectedCount, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (server.executions.length >= expectedCount) return;
+    await new Promise(r => setTimeout(r, 20));
+  }
+  throw new Error(`Timed out waiting for ${expectedCount} executions (got ${server.executions.length})`);
+}
+
+test('End-to-End Enterprise Flow: Immediate ACK, 5x TI, Groq L2, Slack, Jira, Linear, Audit CSV, Benign Suppression, Dedup Burst, LLM Failover, 429 Degradation, DLQ Error Trigger & Real curl', async () => {
+  const tmpLogs = fs.mkdtempSync(path.join(os.tmpdir(), 'soc-e2e-'));
+  const server = new EnterpriseSOARServer({ port: 0, logsDir: tmpLogs });
+  await server.start();
+
+  const webhookUrl = `http://127.0.0.1:${server.port}/webhook/wazuh-critical-groups`;
+  const lsassAlert = JSON.parse(fs.readFileSync(path.join(ROOT, 'mock-alert.json'), 'utf8'));
+  const dosAlert = JSON.parse(fs.readFileSync(path.join(ROOT, 'mock-alerts', 'dos-goldeneye.json'), 'utf8'));
+  const benignAlert = JSON.parse(fs.readFileSync(path.join(ROOT, 'mock-alerts', 'benign-maintenance.json'), 'utf8'));
+  const corruptAlert = JSON.parse(fs.readFileSync(path.join(ROOT, 'mock-alerts', 'corrupt-dlq.json'), 'utf8'));
+
+  try {
+    // ── 1. CRITICAL ALERT E2E FLOW ──────────────────────────────────────────
+    const tAck0 = Date.now();
+    const res1 = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(lsassAlert)
+    });
+    const ackLatency = Date.now() - tAck0;
+    assert.equal(res1.status, 200, 'Immediate ACK must return HTTP 200');
+    const ackJson = await res1.json();
+    assert.equal(ackJson.status, 'received');
+    assert.ok(ackJson.execution_id);
+    assert.ok(ackLatency < 250, `Immediate ACK latency (${ackLatency}ms) should be sub-250ms`);
+
+    await waitForExecutionCount(server, 1);
+    const exec1 = server.executions[0];
+    assert.equal(exec1.ok, true, `Execution 1 failed: ${exec1.error}`);
+    assert.equal(server.mocks.telemetry.groqCalls, 1, 'Groq should run exactly once');
+    assert.equal(server.mocks.telemetry.geminiCalls, 0, 'Gemini fallback should not run when Groq succeeds');
+
+    const sum1 = exec1.outputs['C — SOC Alert Summarizer v6 (Enterprise)'][0];
+    assert.equal(sum1.AUDIT.analysis.verdict, 'TRUE_POSITIVE');
+    assert.equal(sum1.AUDIT.analysis.severity, 'CRITICAL');
+    assert.ok(sum1.AUDIT.analysis.risk_score >= 85);
+    assert.equal(sum1._e.threat_intel.summary.engines_ok, 5, 'All 5 TI engines should report OK');
+    assert.ok(sum1.AUDIT.analysis.mitre_mapped.sub_techniques.includes('T1003.001'));
+
+    assert.equal(server.mocks.telemetry.slackMessages.length, 1, 'Slack Block Kit alert dispatched');
+    assert.equal(server.mocks.telemetry.jiraIssues.length, 1, 'Jira Incident created');
+    assert.equal(server.mocks.telemetry.jiraIssues[0].key, 'SEC-1001');
+    assert.equal(server.mocks.telemetry.linearIssues.length, 1, 'Linear Issue created');
+    assert.equal(server.mocks.telemetry.linearIssues[0].identifier, 'SOC-101');
+
+    const csvText = server.store.readCsv();
+    assert.ok(csvText.includes('id,alert_id,session_ts'), 'Audit CSV header written');
+    assert.ok(csvText.includes('TRUE_POSITIVE'), 'Audit CSV execution row written');
+
+    const dbAudits = server.store.listAuditExecutions(10);
+    assert.equal(dbAudits.length, 1, 'SQLite audit execution persisted');
+
+    // ── 2. BENIGN MAINTENANCE TICKET SUPPRESSION ────────────────────────────
+    await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(benignAlert)
+    });
+    await waitForExecutionCount(server, 2);
+    const exec2 = server.executions[0];
+    assert.equal(exec2.ok, true);
+    const sum2 = exec2.outputs['C — SOC Alert Summarizer v6 (Enterprise)'][0];
+    assert.equal(sum2.AUDIT.analysis.verdict, 'BENIGN');
+    assert.equal(sum2.shouldCreateTicket, false, 'Benign alert should not create Jira/Linear ticket');
+    assert.equal(server.mocks.telemetry.slackMessages.length, 2, 'Slack visibility card sent');
+    assert.equal(server.mocks.telemetry.jiraIssues.length, 1, 'Jira issue count must stay 1');
+    assert.equal(server.mocks.telemetry.linearIssues.length, 1, 'Linear issue count must stay 1');
+
+    // ── 3. DEDUP GATE SUPPRESSION & BURST FLUSH (10 ALERTS -> ONLY #1 AND #10 PROCESS) ──
+    const groqBeforeDedup = server.mocks.telemetry.groqCalls;
+    const slackBeforeDedup = server.mocks.telemetry.slackMessages.length;
+
+    // Alert #1 of DoS (first occurrence -> processed)
+    await fetch(webhookUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(dosAlert) });
+    await waitForExecutionCount(server, 3);
+    assert.equal(server.mocks.telemetry.groqCalls, groqBeforeDedup + 1, 'First DoS occurrence calls AI');
+
+    // Alerts #2..#9 (duplicates within window -> dropped silently!)
+    for (let k = 2; k <= 9; k++) {
+      await fetch(webhookUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(dosAlert) });
+    }
+    await waitForExecutionCount(server, 11);
+    assert.equal(server.mocks.telemetry.groqCalls, groqBeforeDedup + 1, 'Duplicates 2..9 must NOT call AI or TI');
+    assert.equal(server.mocks.telemetry.slackMessages.length, slackBeforeDedup + 1, 'Duplicates 2..9 must NOT spam Slack');
+
+    // Alert #10 (hits threshold 10 -> triggers synthetic BURST FLUSH!)
+    await fetch(webhookUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(dosAlert) });
+    await waitForExecutionCount(server, 12);
+    const burstExec = server.executions[0];
+    const burstSum = burstExec.outputs['C — SOC Alert Summarizer v6 (Enterprise)'][0];
+    assert.equal(burstSum._e._dedup.is_burst_flush, true, 'Alert #10 must flush synthetic burst alert');
+    assert.equal(burstSum._e._dedup.attempt_count, 10);
+    assert.equal(server.mocks.telemetry.groqCalls, groqBeforeDedup + 2, 'Burst flush triggers AI triage once');
+
+    // ── 4. LLM FAILOVER BRANCH (GROQ 503 -> GEMINI 2.5 FLASH LITE ONCE) ─────
+    await fetch(`http://127.0.0.1:${server.port}/api/faults`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ failGroq: true })
+    });
+    const failoverAlert = { ...dosAlert, id: 'failover-unique-1', rule: { ...dosAlert.rule, id: '86699' } };
+    const gemBefore = server.mocks.telemetry.geminiCalls;
+    await fetch(webhookUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(failoverAlert) });
+    await waitForExecutionCount(server, 13);
+
+    const execFail = server.executions[0];
+    assert.equal(execFail.ok, true, 'Pipeline must survive Groq outage via Gemini fallback');
+    assert.equal(server.mocks.telemetry.geminiCalls, gemBefore + 1, 'Gemini must run EXACTLY ONCE (duplicate call bug fixed)');
+    const sumFail = execFail.outputs['C — SOC Alert Summarizer v6 (Enterprise)'][0];
+    assert.equal(sumFail.AUDIT.ai_provider, 'Gemini');
+    assert.equal(sumFail.AUDIT.failover_used, true);
+    assert.ok(sumFail.AUDIT.dedup, 'Fallback AUDIT must include dedup metadata');
+    assert.ok(sumFail.AUDIT.threat_intel.ip_rep, 'Fallback AUDIT must include ip_rep');
+    assert.ok(JSON.stringify(server.mocks.telemetry.slackMessages[0].payload).includes('Failover'));
+
+    // Reset failGroq, enable VT 429 & Hybrid Hash Mismatch
+    await fetch(`http://127.0.0.1:${server.port}/api/faults`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ failGroq: false, rateLimitVT: true, hashMismatch: true })
+    });
+
+    // ── 5. TI RATE-LIMIT 429 & HYBRID HASH MISMATCH DEGRADATION ──────────────
+    const degAlert = { ...lsassAlert, id: 'deg-unique-1', rule: { ...lsassAlert.rule, id: '92299' } };
+    await fetch(webhookUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(degAlert) });
+    await waitForExecutionCount(server, 14);
+    const execDeg = server.executions[0];
+    assert.equal(execDeg.ok, true);
+    const tiDeg = execDeg.outputs['C — Aggregate TI'][0]._e.threat_intel;
+    assert.equal(tiDeg.engines.VT_IP, 'rate_limited_429', 'VT_IP 429 properly classified');
+    assert.equal(tiDeg.engines.VT_Hash, 'rate_limited_429', 'VT_Hash 429 properly classified');
+    assert.equal(tiDeg.hash_rep.hybrid.hash_match, false, 'Hybrid hash mismatch detected');
+
+    await fetch(`http://127.0.0.1:${server.port}/api/faults`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rateLimitVT: false, hashMismatch: false })
+    });
+
+    // ── 6. ERROR TRIGGER -> DEAD-LETTER QUEUE SUB-WORKFLOW ───────────────────
+    const dlqBefore = server.store.listDeadLetters(20).length;
+    const slackBeforeDlq = server.mocks.telemetry.slackMessages.length;
+    const resDlq = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(corruptAlert)
+    });
+    assert.equal(resDlq.status, 200, 'ACK still sent prior to downstream DLQ capture');
+    await waitForExecutionCount(server, 15);
+
+    const execDlq = server.executions[0];
+    assert.equal(execDlq.ok, false, 'Corrupt payload should enter Error Trigger path');
+    assert.ok(execDlq.dlqResult?.ok, 'Dead-Letter sub-workflow should complete cleanly');
+
+    const dlqRows = server.store.listDeadLetters(20);
+    assert.equal(dlqRows.length, dlqBefore + 1, 'Dead-letter row persisted to SQLite/Postgres table');
+    assert.equal(dlqRows[0].failed_node, 'Enrich Alert');
+    assert.ok(dlqRows[0].error_message.includes('DLQ_FATAL'));
+    assert.ok(fs.existsSync(server.store.dlqJsonlPath), 'Dead-letter JSONL log written');
+    assert.ok(fs.existsSync(server.store.sheetsAuditPath), 'Dead-letter Google Sheets mirror written');
+    assert.equal(server.mocks.telemetry.slackMessages.length, slackBeforeDlq + 1, 'Slack #soc-dlq-alerts alert dispatched');
+    assert.ok(server.mocks.telemetry.slackMessages[0].payload.text.includes('DEAD-LETTER QUEUE'));
+
+    // ── 7. REAL OS CURL SUBPROCESS TEST (10-SECOND DEMO VERIFICATION) ─────────
+    const { stdout: curlOut } = await execFileAsync('curl', [
+      '-sS', '-X', 'POST', webhookUrl,
+      '-H', 'Content-Type: application/json',
+      '-d', `@${path.join(ROOT, 'mock-alerts', 'benign-maintenance.json')}`
+    ], { encoding: 'utf8' });
+    const curlJson = JSON.parse(curlOut);
+    assert.equal(curlJson.status, 'received');
+    await waitForExecutionCount(server, 16);
+  } finally {
+    await server.stop();
+    fs.rmSync(tmpLogs, { recursive: true, force: true });
+  }
+});
+
+test('Bug-Fixed Baseline Workflow (n8n_workflow_update-13-public.json) runs End-to-End with Zero Code Errors', async () => {
+  // Spin up minimal mock Telegram + Mock SaaS so baseline runs identically to Enterprise
+  const { MockEnterpriseServices } = require('../src/mock-enterprise-services');
+  const mocks = new MockEnterpriseServices();
+  await mocks.start();
+
+  const tgReceived = [];
+  const tgServer = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      tgReceived.push(Buffer.concat(chunks).toString('utf8'));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise(r => tgServer.listen(0, '127.0.0.1', r));
+  const tgPort = tgServer.address().port;
+
+  // Rewrite external base URLs to localhost mocks strictly inside runtime copy for verification
+  const wf = JSON.parse(fs.readFileSync(path.join(ROOT, 'n8n_Workflow_+_Results', 'n8n_workflow_update-13-public.json'), 'utf8'));
+  const patchUrls = (obj) => {
+    for (const n of obj.nodes) {
+      if (n.type !== 'n8n-nodes-base.httpRequest') continue;
+      n.parameters.url = n.parameters.url
+        .replace('https://api.abuseipdb.com/api/v2', `${mocks.baseUrl}/abuseipdb/api/v2`)
+        .replace('https://www.virustotal.com/api/v3', `${mocks.baseUrl}/vt/api/v3`)
+        .replace('https://otx.alienvault.com/api/v1', `${mocks.baseUrl}/otx/api/v1`)
+        .replace('https://www.hybrid-analysis.com/api/v2', `${mocks.baseUrl}/hybrid/api/v2`)
+        .replace('https://api.groq.com/openai/v1/chat/completions', `${mocks.baseUrl}/groq/openai/v1/chat/completions`)
+        .replace('https://generativelanguage.googleapis.com', `${mocks.baseUrl}/gemini`)
+        .replace('https://api.telegram.org', `http://127.0.0.1:${tgPort}`);
+    }
+  };
+  patchUrls(wf);
+
+  try {
+    const lsassAlert = JSON.parse(fs.readFileSync(path.join(ROOT, 'mock-alert.json'), 'utf8'));
+    const exec = new N8nWorkflowExecutor(wf, {
+      env: { TELEGRAM_BOT_TOKEN: 'test-token', TELEGRAM_CHAT_ID: '12345', AI_THROTTLE_WAIT_S: '0.01' }
+    });
+    const res = await exec.run({ headers: {}, body: lsassAlert }, 'Webhook Critical');
+    assert.equal(res.ok, true, `Fixed baseline workflow failed: ${res.error}`);
+    assert.equal(mocks.telemetry.groqCalls, 1);
+    assert.equal(tgReceived.length, 1, 'Baseline Telegram alert sent cleanly without duplicate parse errors');
+  } finally {
+    tgServer.closeAllConnections?.();
+    await new Promise(r => tgServer.close(r));
+    await mocks.stop();
+  }
+});

@@ -1,0 +1,40 @@
+{
+  "timestamp": "2026-11-29T18:40:00.000+0000",
+  "rule": {
+    "level": 3,
+    "description": "Windows Update service started under SYSTEM scheduled maintenance window",
+    "id": "60103",
+    "mitre": {
+      "id": [],
+      "tactic": [],
+      "technique": []
+    },
+    "firedtimes": 1,
+    "groups": ["windows", "maintenance", "system_audit"]
+  },
+  "agent": {
+    "id": "012",
+    "name": "win-workstation-12",
+    "ip": "10.20.8.44",
+    "labels": {
+      "environment": "staging",
+      "criticality": "standard"
+    }
+  },
+  "id": "1795974000.60103",
+  "location": "EventChannel",
+  "full_log": "Service Control Manager: wuauserv entered running state initiated by NT AUTHORITY\\SYSTEM connecting to download.windowsupdate.com",
+  "data": {
+    "hostname": "download.windowsupdate.com",
+    "win": {
+      "system": {
+        "eventID": "7036",
+        "computer": "WIN-WS-12.corp.local"
+      },
+      "eventdata": {
+        "image": "C:\\Windows\\System32\\svchost.exe",
+        "targetUserName": "SYSTEM"
+      }
+    }
+  }
+}

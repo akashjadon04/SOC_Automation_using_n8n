@@ -1,0 +1,87 @@
+{
+  "timestamp": "2026-11-29T18:30:00.000+0000",
+  "rule": {
+    "level": 15,
+    "description": "Possible credential dumping via LSASS memory access and external C2 dropper fetch detected",
+    "id": "92200",
+    "mitre": {
+      "id": ["T1003", "T1003.001", "T1105"],
+      "tactic": ["Credential Access", "Command and Control"],
+      "technique": ["OS Credential Dumping", "LSASS Memory", "Ingress Tool Transfer"]
+    },
+    "firedtimes": 1,
+    "mail": true,
+    "groups": ["sysmon", "sysmon_eid10_detections", "windows", "credential_access", "apt"],
+    "pci_dss": ["10.6.1", "11.4"],
+    "gdpr": ["IV_35.7.d"],
+    "hipaa": ["164.312.b"],
+    "nist_800_53": ["AU.14", "AC.7"]
+  },
+  "agent": {
+    "id": "003",
+    "name": "win-prod-dc01",
+    "ip": "10.20.4.15",
+    "os": {
+      "name": "Windows Server 2022"
+    },
+    "labels": {
+      "environment": "production",
+      "criticality": "critical"
+    }
+  },
+  "manager": {
+    "name": "wazuh-siem-core"
+  },
+  "id": "1795973400.9921001",
+  "location": "EventChannel",
+  "decoder": {
+    "name": "windows_eventchannel"
+  },
+  "full_log": "Sysmon EID10: SourceImage=C:\\Users\\Public\\procdump64.exe TargetImage=C:\\Windows\\System32\\lsass.exe GrantedAccess=0x1FFFFF SourceUser=CORP\\svc_backup TargetUser=NT AUTHORITY\\SYSTEM; Outbound C2 stage-2 URL: http://c2-dropper.evil-infra.top/stage2/lsass_exfil.bin from srcip=185.220.101.42",
+  "GeoLocation": {
+    "city_name": "Frankfurt",
+    "country_name": "Germany",
+    "location": {
+      "lat": 50.1109,
+      "lon": 8.6821
+    }
+  },
+  "data": {
+    "srcip": "185.220.101.42",
+    "srcport": "54822",
+    "dest_ip": "10.20.4.15",
+    "dest_port": "443",
+    "dstuser": "svc_backup",
+    "url": "http://c2-dropper.evil-infra.top/stage2/lsass_exfil.bin",
+    "hostname": "c2-dropper.evil-infra.top",
+    "protocol": "tcp",
+    "win": {
+      "system": {
+        "providerName": "Microsoft-Windows-Sysmon",
+        "channel": "Microsoft-Windows-Sysmon/Operational",
+        "computer": "WIN-PROD-DC01.corp.local",
+        "eventID": "10",
+        "eventRecordID": "492817",
+        "severityValue": "CRITICAL",
+        "systemTime": "2026-11-29T18:30:00.000Z"
+      },
+      "eventdata": {
+        "sourceImage": "C:\\Users\\Public\\procdump64.exe",
+        "targetImage": "C:\\Windows\\System32\\lsass.exe",
+        "grantedAccess": "0x1FFFFF",
+        "sourceProcessId": "6812",
+        "targetProcessId": "724",
+        "sourceUser": "CORP\\svc_backup",
+        "targetUser": "NT AUTHORITY\\SYSTEM",
+        "commandLine": "procdump64.exe -accepteula -ma lsass.exe C:\\Windows\\Temp\\lsass.dmp",
+        "callTrace": "C:\\Windows\\SYSTEM32\\ntdll.dll+9d244|UNKNOWN(0x00007FF92A110000)",
+        "hashes": "SHA256=275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f,MD5=44d88612fea8a8f36de82e1278abb02f",
+        "ruleName": "technique_id=T1003.001,technique_name=LSASS Memory",
+        "sourceIp": "185.220.101.42",
+        "sourcePort": "54822",
+        "destinationIp": "10.20.4.15",
+        "destinationPort": "443"
+      }
+    }
+  }
+}

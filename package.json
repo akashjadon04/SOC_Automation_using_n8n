@@ -1,0 +1,35 @@
+{
+  "name": "soc-automation-using-n8n",
+  "version": "2.0.0",
+  "description": "Autonomous L2 SOC Automation & Enterprise SOAR Pipeline (Wazuh + n8n + 5x Threat Intel + Groq/Gemini Failover + Slack + Jira/Linear + Error Dead-Letter Queue)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/*.test.js",
+    "audit": "node --test tests/workflow-audit.test.js",
+    "bench": "node tests/performance-benchmark.js",
+    "build:workflows": "node scripts/build-workflows.js"
+  },
+  "keywords": [
+    "soc-automation",
+    "n8n",
+    "wazuh",
+    "soar",
+    "incident-response",
+    "threat-intelligence",
+    "mitre-attack",
+    "dead-letter-queue",
+    "slack",
+    "jira"
+  ],
+  "author": "Akash Jadon <https://akashworks.online>",
+  "homepage": "https://akashworks.online",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/akashjadon04/SOC_Automation_using_n8n.git"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

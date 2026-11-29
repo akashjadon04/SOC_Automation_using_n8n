@@ -1,15 +1,37 @@
 version: '3.8'
 
 # ══════════════════════════════════════════════════════════════════════════════
-# SOC AUTOMATION PRODUCTION STACK — Wazuh + n8n + AI SecOps
+# ENTERPRISE SOC AUTOMATION STACK — n8n SOAR + PostgreSQL Dead-Letter Queue
 # Engineered & Maintained by Akash Jadon (https://akashworks.online)
 # ══════════════════════════════════════════════════════════════════════════════
 
 services:
+  postgres-dlq:
+    image: postgres:16-alpine
+    container_name: soc-postgres-dlq
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB:-soc_dlq}
+      - POSTGRES_USER=${POSTGRES_USER:-soc_admin}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-soc_secure_pass}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_dlq_data:/var/lib/postgresql/data
+      - ./sql/init_dead_letter.sql:/docker-entrypoint-initdb.d/init_dead_letter.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-soc_admin} -d ${POSTGRES_DB:-soc_dlq}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
   n8n:
     image: docker.n8n.io/n8nio/n8n:latest
     container_name: soc-n8n-orchestrator
     restart: unless-stopped
+    depends_on:
+      postgres-dlq:
+        condition: service_healthy
     ports:
       - "5678:5678"
     environment:
@@ -21,15 +43,21 @@ services:
       - GENERIC_TIMEZONE=UTC
       - EXECUTIONS_DATA_PRUNE=true
       - EXECUTIONS_DATA_MAX_AGE=168
-      # External AI & Threat Intel Engine Keys (configured via .env)
+      # All AI, Threat-Intel & Ticketing secrets passed strictly via environment/credentials
       - GROQ_API_KEY=${GROQ_API_KEY:-}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - ABUSEIPDB_API_KEY=${ABUSEIPDB_API_KEY:-}
       - VIRUSTOTAL_API_KEY=${VIRUSTOTAL_API_KEY:-}
       - OTX_API_KEY=${OTX_API_KEY:-}
       - HYBRID_ANALYSIS_API_KEY=${HYBRID_ANALYSIS_API_KEY:-}
-      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
-      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-}
+      - SLACK_DLQ_WEBHOOK_URL=${SLACK_DLQ_WEBHOOK_URL:-}
+      - JIRA_BASE_URL=${JIRA_BASE_URL:-}
+      - JIRA_PROJECT_KEY=${JIRA_PROJECT_KEY:-SEC}
+      - LINEAR_API_KEY=${LINEAR_API_KEY:-}
+      - LINEAR_TEAM_ID=${LINEAR_TEAM_ID:-}
+      - DLQ_GOOGLE_SHEET_ID=${DLQ_GOOGLE_SHEET_ID:-}
+      - AI_THROTTLE_WAIT_S=${AI_THROTTLE_WAIT_S:-2}
     volumes:
       - n8n_data:/home/node/.n8n
       - ./n8n_Workflow_+_Results:/workflows:ro
@@ -38,3 +66,5 @@ services:
 volumes:
   n8n_data:
     name: soc_n8n_data
+  pg_dlq_data:
+    name: soc_pg_dlq_data

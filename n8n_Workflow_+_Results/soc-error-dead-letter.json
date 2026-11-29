@@ -1,0 +1,211 @@
+{
+  "id": "soc-error-dead-letter-subworkflow",
+  "name": "SOC Error Trigger — Dead-Letter Queue Logger",
+  "nodes": [
+    {
+      "id": "dlq-error-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -600,
+        300
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "dlq-parse-node",
+      "name": "Parse Dead-Letter Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -340,
+        300
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// ═══════════════════════════════════════════════════════════════════════════════\n// DEAD-LETTER PAYLOAD EXTRACTOR (PostgreSQL + Google Sheets + Slack #soc-dlq-alerts)\n// Engineered by Akash Jadon (https://akashworks.online)\n// ═══════════════════════════════════════════════════════════════════════════════\nconst errInput = $input.item.json;\nconst exec = errInput.execution || {};\nconst wf = errInput.workflow || {};\n\nconst executionId = exec.id || `dlq-exec-${Date.now()}`;\nconst workflowId = wf.id || 'soc-enterprise-soar-v2';\nconst workflowName = wf.name || 'SOC L2 Enterprise SOAR Engine';\nconst failedNode = exec.lastNodeExecuted || exec.error?.node?.name || 'UnknownNode';\nconst errorMessage = exec.error?.message || errInput.errorMessage || 'Unhandled pipeline exception';\nconst errorStack = exec.error?.stack || null;\nconst failedAt = new Date().toISOString();\n\nconst rawPayload = JSON.stringify(errInput.payload || exec.data || errInput);\nconst alertId = errInput.alert_id || errInput._e?.alert_id || null;\nconst ruleId = errInput.rule_id || errInput._e?.alert?.rule_id || null;\n\nreturn [{\n  json: {\n    id: `DLQ-${Date.now()}-${Math.floor(Math.random() * 1000)}`,\n    execution_id: executionId,\n    workflow_id: workflowId,\n    workflow_name: workflowName,\n    failed_node: failedNode,\n    error_message: errorMessage,\n    error_stack: errorStack,\n    alert_id: alertId,\n    rule_id: ruleId,\n    severity: 'DLQ_CRITICAL',\n    retry_status: 'PENDING_RETRY',\n    raw_payload: rawPayload,\n    failed_at: failedAt,\n    slackDlqPayload: {\n      username: 'SOC Dead-Letter Monitor',\n      icon_emoji: ':warning:',\n      text: `🚨 *SOC WORKFLOW FAILURE -> DEAD-LETTER QUEUE*\\n• *Workflow:* ${workflowName}\\n• *Failed Node:* \\`${failedNode}\\`\\n• *Execution ID:* \\`${executionId}\\`\\n• *Error:* ${errorMessage}\\n• *Persisted To:* PostgreSQL (\\`soc_dead_letter_queue\\`) & Audit Sheets`\n    }\n  }\n}];"
+      }
+    },
+    {
+      "id": "dlq-postgres-insert",
+      "name": "DLQ — Write to PostgreSQL",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "onError": "continueRegularOutput",
+      "position": [
+        -40,
+        140
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "postgres-dlq-cred",
+          "name": "SOC Postgres DLQ"
+        }
+      },
+      "parameters": {
+        "operation": "insert",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "soc_dead_letter_queue",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "id": "={{ $json.id }}",
+            "execution_id": "={{ $json.execution_id }}",
+            "workflow_id": "={{ $json.workflow_id }}",
+            "workflow_name": "={{ $json.workflow_name }}",
+            "failed_node": "={{ $json.failed_node }}",
+            "error_message": "={{ $json.error_message }}",
+            "error_stack": "={{ $json.error_stack }}",
+            "alert_id": "={{ $json.alert_id }}",
+            "rule_id": "={{ $json.rule_id }}",
+            "severity": "={{ $json.severity }}",
+            "retry_status": "={{ $json.retry_status }}",
+            "raw_payload": "={{ $json.raw_payload }}",
+            "failed_at": "={{ $json.failed_at }}"
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "dlq-gsheets-append",
+      "name": "DLQ — Append to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "onError": "continueRegularOutput",
+      "position": [
+        -40,
+        300
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "gsheets-dlq-cred",
+          "name": "Google Sheets SOC Audit"
+        }
+      },
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.DLQ_GOOGLE_SHEET_ID || 'CONFIGURE_SHEET_ID' }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "DLQ_Failed_Alerts",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "DLQ_ID": "={{ $json.id }}",
+            "Execution_ID": "={{ $json.execution_id }}",
+            "Failed_Node": "={{ $json.failed_node }}",
+            "Error_Message": "={{ $json.error_message }}",
+            "Alert_ID": "={{ $json.alert_id }}",
+            "Failed_At": "={{ $json.failed_at }}",
+            "Raw_Payload": "={{ $json.raw_payload.slice(0, 1000) }}"
+          }
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "dlq-slack-alert",
+      "name": "DLQ — Notify Slack #soc-dlq-alerts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "onError": "continueRegularOutput",
+      "position": [
+        -40,
+        460
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "slack-cred",
+          "name": "Slack SecOps Webhook / App"
+        }
+      },
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_DLQ_WEBHOOK_URL || $env.SLACK_WEBHOOK_URL || 'https://hooks.slack.com/services/CONFIGURE/VIA/ENV' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.slackDlqPayload) }}",
+        "options": {
+          "timeout": 8000
+        }
+      }
+    },
+    {
+      "id": "dlq-doc-note",
+      "name": "DOC — Dead-Letter Architecture",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -600,
+        40
+      ],
+      "parameters": {
+        "width": 480,
+        "height": 200,
+        "color": 1,
+        "content": "## ⚠️ SOC DEAD-LETTER QUEUE SUB-WORKFLOW\n\nAutomatically captures any unhandled exception or malformed payload across the primary SOAR pipeline.\nPersists failure telemetry to **PostgreSQL** (`soc_dead_letter_queue`), **Google Sheets**, and alerts **Slack**.\nArchitected by Akash Jadon (https://akashworks.online)."
+      }
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Parse Dead-Letter Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Dead-Letter Payload": {
+      "main": [
+        [
+          {
+            "node": "DLQ — Write to PostgreSQL",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "DLQ — Append to Google Sheets",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "DLQ — Notify Slack #soc-dlq-alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "author": "Akash Jadon",
+    "portfolio": "https://akashworks.online",
+    "version": "2.0.0"
+  }
+}

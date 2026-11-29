@@ -1,0 +1,6 @@
+{
+  "_simulate_error": "INTEGRITY_FAILURE_TEST",
+  "malformed_source": "corrupted-siem-forwarder",
+  "raw_truncated": true,
+  "note": "Intentional schema failure payload to validate Error Trigger -> Dead-Letter Queue logging (Postgres/Sheets/Slack)"
+}
