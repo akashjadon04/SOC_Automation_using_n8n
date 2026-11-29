@@ -461,7 +461,7 @@ class N8nWorkflowExecutor {
         const audit = sumOut.AUDIT;
         const jiraRes = nodeOutputs.get('E — Create Jira Incident')?.[0]?.json;
         const linearRes = nodeOutputs.get('E — Create Linear Issue')?.[0]?.json;
-        const ackStep = steps.find(s => s.node === 'C — ACK Wazuh');
+        const ackStep = steps.find(s => s.type === 'n8n-nodes-base.respondToWebhook');
 
         this.store.insertAuditExecution({
           id: `AUD-${Date.now()}-${Math.floor(Math.random() * 1000)}`,

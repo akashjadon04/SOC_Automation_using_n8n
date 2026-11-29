@@ -136,7 +136,7 @@ class MockEnterpriseServices {
           `P0 — Isolate host win-prod-dc01 and block IP ${primaryIp} + domain c2-dropper.evil-infra.top at perimeter firewall`,
           'P1 — Acquire volatile memory dump & delete C:\\Windows\\Temp\\lsass.dmp forensic artifact after imaging',
           'P2 — Force password reset for CORP\\svc_backup and trigger double KRBTGT rotation on AD domain',
-          'P3 — Enable LSA Protection (RunAsPPL) and harden Wazuh active-response on rule 92200'
+          'P3 — Enable LSA Protection (RunAsPPL) and harden SIEM active-response on rule 92200'
         ],
         detection_improvements: ['Enforce Sysmon ProcessAccess block rule for non-signed binaries targeting lsass.exe'],
         threat_actor_profile: 'Automated C2 Credential Harvester',
@@ -170,7 +170,7 @@ class MockEnterpriseServices {
           `P0 — Drop ingress traffic from ${primaryIp} on edge firewall / WAF`,
           'P1 — Audit NGINX/HTTP worker socket saturation and verify origin health',
           'P2 — Enable aggressive HTTP Keep-Alive timeout & per-IP connection rate limiting',
-          'P3 — Auto-invoke Wazuh firewall-drop active response on rule 86601'
+          'P3 — Auto-invoke SIEM firewall-drop active response on rule 86601'
         ],
         detection_improvements: ['Correlate Suricata DoS bursts with upstream cloud WAF telemetry'],
         threat_actor_profile: null,

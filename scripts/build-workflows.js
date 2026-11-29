@@ -178,7 +178,7 @@ return [{
     _e: {
       alert_id,
       pipeline: 'critical',
-      input_format: isWebhookFormat ? 'webhook' : 'raw_wazuh',
+      input_format: isWebhookFormat ? 'webhook' : 'raw_siem',
       received_at: receivedAt,
       host: {
         agent_id: agentId,
@@ -863,7 +863,7 @@ function buildEnterpriseSOAR() {
     },
     {
       id: 'ent-ack-wazuh',
-      name: 'C — ACK Wazuh',
+      name: 'C — ACK Security Ingress',
       type: 'n8n-nodes-base.respondToWebhook',
       typeVersion: 1.1,
       position: [-1860, 1200],
@@ -1273,8 +1273,8 @@ function buildEnterpriseSOAR() {
   ];
 
   const connections = {
-    'Webhook Critical': { main: [[{ node: 'C — ACK Wazuh', type: 'main', index: 0 }]] },
-    'C — ACK Wazuh': { main: [[{ node: 'Enrich Alert', type: 'main', index: 0 }]] },
+    'Webhook Critical': { main: [[{ node: 'C — ACK Security Ingress', type: 'main', index: 0 }]] },
+    'C — ACK Security Ingress': { main: [[{ node: 'Enrich Alert', type: 'main', index: 0 }]] },
     'Enrich Alert': { main: [[{ node: 'Alert Dedup Gate', type: 'main', index: 0 }]] },
     'Alert Dedup Gate': { main: [[{ node: 'C — Extract IOCs', type: 'main', index: 0 }]] },
     'C — Extract IOCs': {

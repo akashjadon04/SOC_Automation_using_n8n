@@ -30,7 +30,7 @@
     }
   },
   "manager": {
-    "name": "wazuh-siem-core"
+    "name": "akash-siem-core"
   },
   "id": "1795973400.9921001",
   "location": "EventChannel",

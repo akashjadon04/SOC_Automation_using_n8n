@@ -149,7 +149,7 @@ test('Enterprise SOAR upgrades present: Slack + Jira/Linear + Credentials + Link
   assert.ok(dlqTypes.includes('n8n-nodes-base.googleSheets'), 'DLQ must have Google Sheets append node');
 });
 
-test('Web Dashboard UI embedded JavaScript compiles cleanly and includes Akash Jadon footer link', () => {
+test('Web Dashboard UI embedded JavaScript compiles cleanly, has Akash branding, and zero third-party SIEM branding', () => {
   const { DASHBOARD_HTML } = require('../server');
   const scriptMatch = DASHBOARD_HTML.match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(scriptMatch, 'Dashboard HTML must contain <script>');
@@ -158,4 +158,7 @@ test('Web Dashboard UI embedded JavaScript compiles cleanly and includes Akash J
   }, 'Browser script inside DASHBOARD_HTML must compile with zero JS syntax errors');
   assert.ok(DASHBOARD_HTML.includes('https://akashworks.online'), 'Footer portfolio link present');
   assert.ok(DASHBOARD_HTML.includes('Akash Jadon'), 'Footer branding present');
+  // Verify user-facing labels removed external branding
+  assert.equal(DASHBOARD_HTML.toLowerCase().includes('wazuh'), false, 'UI must not display external Wazuh branding');
+  assert.ok(DASHBOARD_HTML.includes('setViewMode(\'simple\')'), 'Simple View / Technical View toggle present');
 });
