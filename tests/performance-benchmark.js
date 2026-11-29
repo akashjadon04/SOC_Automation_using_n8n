@@ -47,10 +47,11 @@ async function runBenchmark() {
   const server = new EnterpriseSOARServer({
     port: 0,
     logsDir: tmpLogs,
+    useMockServices: true,
     env: { AI_THROTTLE_WAIT_S: '0' } // Measure pure computational + HTTP SOAR overhead
   });
   await server.start();
-  const webhookUrl = `http://127.0.0.1:${server.port}/webhook/wazuh-critical-groups`;
+  const webhookUrl = `http://127.0.0.1:${server.port}/webhook/soc-ingest`;
 
   try {
     console.log('\n═══════════════════════════════════════════════════════════════════════');

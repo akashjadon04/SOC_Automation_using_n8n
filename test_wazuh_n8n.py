@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
 ═══════════════════════════════════════════════════════════════════════════════
- WAZUH TO N8N WEBHOOK DISPATCH TESTER
+ SIEM TO N8N WEBHOOK DISPATCH TESTER
  Engineered by Akash Jadon (https://akashworks.online)
 ═══════════════════════════════════════════════════════════════════════════════
-Dispatches live simulated alerts from Master_Wazuh_Alerts_120.txt to a running
-n8n instance or custom webhook URL.
+Dispatches live sample alerts from Master_Wazuh_Alerts_120.txt to a running
+n8n instance or SOAR webhook URL.
 """
 
 import sys
@@ -15,7 +15,7 @@ import urllib.request
 import urllib.error
 from quickstart_demo import load_sample_alerts
 
-DEFAULT_WEBHOOK = "http://localhost:5678/webhook/wazuh-critical-groups"
+DEFAULT_WEBHOOK = "http://localhost:5678/webhook/soc-ingest"
 
 def send_alert(alert_idx=0, webhook_url=DEFAULT_WEBHOOK):
     alerts = load_sample_alerts()

@@ -4,7 +4,7 @@
  SOC AUTOMATION ENGINE — 10-SECOND TURNKEY SIMULATOR & DEMONSTRATION HARNESS
  Engineered & Architected by Akash Jadon (https://akashworks.online)
 ═══════════════════════════════════════════════════════════════════════════════
-Replicates the 8-stage Wazuh + n8n + AI SecOps Triage Pipeline:
+Replicates the 8-stage SIEM + n8n + AI SecOps Triage Pipeline:
   1. Webhook Ingestion & Alert Normalization
   2. IOC Extraction (Regex + Deduplication + Whitelisting)
   3. 5-Engine Parallel Threat Intelligence Fan-out (AbuseIPDB, VT IP/Hash, OTX, Hybrid)

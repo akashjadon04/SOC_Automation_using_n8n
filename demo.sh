@@ -15,7 +15,7 @@ echo "   Architected by Akash Jadon • Portfolio: https://akashworks.online"
 echo "================================================================="
 
 if [[ "$1" == "--live" ]]; then
-    echo "[*] Starting Zero-Infrastructure Enterprise SOAR Server + curl walkthrough..."
+    echo "[*] Running Real-Endpoint Enterprise SOAR Execution + curl walkthrough..."
     node -e '
       const { EnterpriseSOARServer } = require("./server");
       const { execFile } = require("node:child_process");
@@ -23,9 +23,9 @@ if [[ "$1" == "--live" ]]; then
       const execFileAsync = promisify(execFile);
 
       (async () => {
-        const srv = new EnterpriseSOARServer({ port: 0, env: { AI_THROTTLE_WAIT_S: "0.05" } });
+        const srv = new EnterpriseSOARServer({ port: 0 });
         await srv.start();
-        const url = `http://127.0.0.1:${srv.port}/webhook/wazuh-critical-groups`;
+        const url = `http://127.0.0.1:${srv.port}/webhook/soc-ingest`;
         console.log(`\n$ curl -X POST ${url} -H "Content-Type: application/json" -d @mock-alert.json\n`);
         const { stdout } = await execFileAsync("curl", [
           "-sS", "-X", "POST", url,
@@ -35,17 +35,18 @@ if [[ "$1" == "--live" ]]; then
         console.log("← Immediate ACK Response (200 OK):", stdout);
         while (srv.executions.length < 1) await new Promise(r => setTimeout(r, 20));
         const ex = srv.executions[0];
-        console.log("\n📋 Live Step-by-Step Execution Log:");
-        for (const s of ex.steps) {
-          console.log(`  [${s.status.padEnd(11)}] ${s.node.padEnd(42)} (${s.durationMs}ms)`);
+        console.log("\n📋 Real Step-by-Step Platform Execution Log (Nothing Mocked):");
+        for (const s of [...ex.steps, ...((ex.dlqResult && ex.dlqResult.steps) || [])]) {
+          const site = s.targetUrl ? ` -> ${s.targetUrl}` : "";
+          const err = s.error ? ` | ERR: ${s.error}` : "";
+          console.log(`  [${s.status.padEnd(14)}] ${s.node.padEnd(38)} (${s.durationMs}ms)${site}${err}`);
         }
-        console.log("\n🎫 Enterprise Outcomes:");
-        console.log("  • Slack Block Kit:", srv.mocks.telemetry.slackMessages[0]?.payload?.text);
-        console.log("  • Jira Ticket    :", srv.mocks.telemetry.jiraIssues[0]?.key);
-        console.log("  • Linear Issue   :", srv.mocks.telemetry.linearIssues[0]?.identifier);
-        console.log("  • Audit CSV Rows :", srv.store.readCsv().trim().split("\n").length - 1);
+        if (!ex.ok) {
+          console.log("\n⚠️ Execution caught error & persisted payload to local SQLite DLQ + attempted Postgres/Sheets/Slack.");
+          console.log("   Configure real API keys in .env (see .env.example) to get HTTP 200 live SaaS responses.");
+        }
         await srv.stop();
-        console.log("\n✓ 10-Second Enterprise SOAR Walkthrough Complete!\n");
+        console.log("\n✓ Live Real-Endpoint Walkthrough Complete!\n");
       })();
     '
     exit 0

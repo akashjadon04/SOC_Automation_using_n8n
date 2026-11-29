@@ -351,14 +351,25 @@ const ipRx = /\\b(?:(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)\\.){3}(?:25[0-5]|2[0-4]\\
 const domRx = /(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+(?:com|net|org|io|gov|edu|co|ru|cn|xyz|top|club|online|site|tech|cloud|app|dev|ai|me|cc|biz|info|tk|ml|pw)/g;
 const ips = new Set(), domains = new Set(), urls = new Set(), hashes = new Set();
 
+const addPublicUrl = (rawUrl) => {
+  if (!rawUrl || typeof rawUrl !== 'string') return;
+  const cleaned = rawUrl.replace(/[.,;)]+$/, '');
+  const hostMatch = cleaned.match(/^https?:\\/\\/([^/:?#]+)/i);
+  if (!hostMatch) return;
+  const host = hostMatch[1].toLowerCase();
+  if (isPriv(host) || host === 'localhost' || host.endsWith('.local')) return;
+  if (trusted.some(t => host === t || host.endsWith('.' + t))) return;
+  urls.add(cleaned);
+};
+
 if (_e._seeds?.src_ip && !isPriv(_e._seeds.src_ip)) ips.add(_e._seeds.src_ip);
 (aStr.match(ipRx) || []).forEach(ip => { if (!isPriv(ip)) ips.add(ip); });
 
 if (_e._seeds?.domain) domains.add(_e._seeds.domain.toLowerCase());
 (aStr.match(domRx) || []).forEach(d => domains.add(d.toLowerCase()));
 
-if (_e._seeds?.url) urls.add(_e._seeds.url);
-((_e.alert?.full_log || '').match(/https?:\\/\\/[^\\s'"<>\\]\\[)]+/g) || []).forEach(u => urls.add(u.replace(/[.,;)]+$/, '')));
+addPublicUrl(_e._seeds?.url);
+((_e.alert?.full_log || '').match(/https?:\\/\\/[^\\s'"<>\\]\\[)]+/g) || []).forEach(addPublicUrl);
 
 if (_e._seeds?.hash) hashes.add(_e._seeds.hash.toLowerCase());
 (aStr.match(/\\b[a-fA-F0-9]{64}\\b/g) || []).forEach(h => hashes.add(h.toLowerCase()));
@@ -373,31 +384,55 @@ _e.iocs = {
 if (!_e.alert_id) throw new Error('INTEGRITY: alert_id missing after IOC extraction');
 return [{ json: { _e } }];`;
 
+const EXTRACT_ERR_HELPER = `const extractErr = (r) =>
+  r.error?.message ||
+  r.errors?.[0]?.detail ||
+  r.errors?.[0]?.message ||
+  r.detail ||
+  r.message ||
+  (typeof r.body === 'string' && r.body.trim() ? r.body.slice(0, 180) : null) ||
+  (r.statusCode >= 400 ? \`HTTP \${r.statusCode}\` : null);`;
+
 const LABEL_ABUSE_CODE = `const r = $input.item.json;
-const status = r.statusCode || r.error?.status || r.error?.httpCode || (String(r.error?.message || '').includes('429') ? 429 : null);
+${EXTRACT_ERR_HELPER}
+if (r._skipped_no_ioc) return [{ json: { engine: 'AbuseIPDB', ok: false, skipped: true, rate_limited: false, statusCode: null, errorDetail: r._skip_reason || 'No public IP in alert', data: r } }];
+const status = r.statusCode || r.error?.status || r.error?.httpCode || r.errors?.[0]?.status || (String(r.error?.message || '').includes('429') ? 429 : null);
 const rate_limited = status === 429;
-const hasHttpErr = Boolean(r.error) || (status && status >= 400);
-return [{ json: { engine: 'AbuseIPDB', ok: !hasHttpErr && r.data !== undefined, rate_limited, data: r } }];`;
+const errDetail = extractErr(r);
+const hasHttpErr = Boolean(r.error) || Boolean(r.errors?.length) || (status && status >= 400);
+return [{ json: { engine: 'AbuseIPDB', ok: !hasHttpErr && r.data !== undefined, rate_limited, statusCode: status || 200, errorDetail: errDetail, data: r } }];`;
 
 const LABEL_VT_IP_CODE = `const r = $input.item.json;
+${EXTRACT_ERR_HELPER}
+if (r._skipped_no_ioc) return [{ json: { engine: 'VT_IP', ok: false, skipped: true, rate_limited: false, statusCode: null, errorDetail: r._skip_reason || 'No public IP in alert', data: r } }];
 const status = r.statusCode || r.error?.status || r.error?.httpCode || (String(r.error?.message || '').includes('429') ? 429 : null);
-return [{ json: { engine: 'VT_IP', ok: !r.error && r.data !== undefined && (!status || status < 400), rate_limited: status === 429, data: r } }];`;
+const errDetail = extractErr(r);
+return [{ json: { engine: 'VT_IP', ok: !r.error && r.data !== undefined && (!status || status < 400), rate_limited: status === 429, statusCode: status || 200, errorDetail: errDetail, data: r } }];`;
 
 const LABEL_VT_HASH_CODE = `const r = $input.item.json;
+${EXTRACT_ERR_HELPER}
+if (r._skipped_no_ioc) return [{ json: { engine: 'VT_Hash', ok: false, skipped: true, rate_limited: false, statusCode: null, errorDetail: r._skip_reason || 'No SHA256 hash in alert', data: r } }];
 const status = r.statusCode || r.error?.status || r.error?.httpCode || (String(r.error?.message || '').includes('429') ? 429 : null);
-return [{ json: { engine: 'VT_Hash', ok: !r.error && r.data !== undefined && (!status || status < 400), rate_limited: status === 429, data: r } }];`;
+const errDetail = extractErr(r);
+return [{ json: { engine: 'VT_Hash', ok: !r.error && r.data !== undefined && (!status || status < 400), rate_limited: status === 429, statusCode: status || 200, errorDetail: errDetail, data: r } }];`;
 
 const LABEL_OTX_CODE = `const r = $input.item.json;
+${EXTRACT_ERR_HELPER}
+if (r._skipped_no_ioc) return [{ json: { engine: 'OTX', ok: false, skipped: true, rate_limited: false, statusCode: null, errorDetail: r._skip_reason || 'No public URL/domain/IP in alert', data: r } }];
 const status = r.statusCode || r.error?.status || r.error?.httpCode || (String(r.error?.message || '').includes('429') ? 429 : null);
-return [{ json: { engine: 'OTX', ok: !r.error && r.indicator !== undefined && (!status || status < 400), rate_limited: status === 429, data: r } }];`;
+const errDetail = extractErr(r);
+return [{ json: { engine: 'OTX', ok: !r.error && r.indicator !== undefined && (!status || status < 400), rate_limited: status === 429, statusCode: status || 200, errorDetail: errDetail, data: r } }];`;
 
 const LABEL_HYBRID_CODE = `const raw = $input.item.json;
+${EXTRACT_ERR_HELPER}
+if (raw._skipped_no_ioc) return [{ json: { engine: 'HybridAnalysis', ok: false, skipped: true, not_found: false, rate_limited: false, status_code: null, errorDetail: raw._skip_reason || 'No SHA256 hash in alert', data: [] } }];
 const r = Array.isArray(raw) ? (raw[0] || {}) : raw;
 const status = r.statusCode || r.error?.status || r.error?.httpCode || (String(r.error?.message || '').includes('429') ? 429 : null);
 const rate_limited = status === 429;
+const errDetail = extractErr(r);
 const isError = r.error !== undefined || (status !== null && status >= 400);
 const isResult = r.sha256 !== undefined && !isError;
-const notFound = !isResult && !isError;
+const notFound = !isResult && (!isError || status === 404);
 
 return [{ json: {
   engine: 'HybridAnalysis',
@@ -405,6 +440,7 @@ return [{ json: {
   not_found: notFound,
   rate_limited,
   status_code: status || (isError ? 500 : 200),
+  errorDetail: errDetail,
   data: isResult ? [{
     verdict: r.verdict || null,
     threat_score: r.threat_score ?? null,
@@ -428,15 +464,81 @@ return [{ json: {
   }] : []
 }}];`;
 
+function patchEnterpriseAggregateTI(code) {
+  let out = code;
+  out = out.replace(
+    `    OTX:            (NO_URL && NO_DOM) ? 'skipped(no_url_dom)' : 'no_response',`,
+    `    OTX:            (NO_URL && NO_DOM && NO_IP) ? 'skipped(no_ioc)' : 'no_response',`
+  );
+  out = out.replace(
+    `    markEngine('AbuseIPDB', 'error', ab.data?.error?.message || 'unknown_error');`,
+    `    markEngine('AbuseIPDB', ab.statusCode === 401 || ab.statusCode === 403 ? 'auth_error_' + ab.statusCode : 'error', ab.errorDetail || ab.data?.error?.message || ab.data?.errors?.[0]?.detail || 'request_failed');`
+  );
+  out = out.replace(
+    `    markEngine('VT_IP', 'error', vtip.data?.error?.message || 'connection_failed');`,
+    `    markEngine('VT_IP', vtip.statusCode === 401 || vtip.statusCode === 403 ? 'auth_error_' + vtip.statusCode : 'error', vtip.errorDetail || vtip.data?.error?.message || 'connection_failed');`
+  );
+  out = out.replace(
+    `  const hasTarget = !NO_URL || !NO_DOM;\n  if (!hasTarget) {\n    markEngine('OTX', 'skipped(no_url_dom)');`,
+    `  const hasTarget = !NO_URL || !NO_DOM || !NO_IP;\n  if (!hasTarget) {\n    markEngine('OTX', 'skipped(no_ioc)');`
+  );
+  out = out.replace(
+    `    markEngine('OTX', 'error', otx.data?.error?.message || 'connection_failed');`,
+    `    markEngine('OTX', otx.statusCode === 401 || otx.statusCode === 403 ? 'auth_error_' + otx.statusCode : 'error', otx.errorDetail || otx.data?.error?.message || otx.data?.detail || 'connection_failed');`
+  );
+  out = out.replace(
+    `    markEngine('VT_Hash', 'error', vthash.data?.error?.message || 'connection_failed');`,
+    `    markEngine('VT_Hash', vthash.statusCode === 401 || vthash.statusCode === 403 ? 'auth_error_' + vthash.statusCode : 'error', vthash.errorDetail || vthash.data?.error?.message || 'connection_failed');`
+  );
+  out = out.replace(
+    `    markEngine('HybridAnalysis', 'error', 'no_result_or_not_found');`,
+    `    const hybSt = hyb.status_code;\n    markEngine('HybridAnalysis', hybSt === 401 || hybSt === 403 ? 'auth_error_' + hybSt : hyb.not_found ? 'not_found_404' : 'error', hyb.errorDetail || 'no_result_or_not_found');`
+  );
+  out = out.replace(
+    `const score = ti.summary.score;\n\nif      (score >= 20) ti.summary.verdict = 'malicious';\nelse if (score >= 10) ti.summary.verdict = 'suspicious';\nelse if (score >  0)  ti.summary.verdict = 'low_risk';\nelse                  ti.summary.verdict = 'clean';\n\n// ── Engine health summary ──────────────────────────────────────────────\nconst engineStatuses  = Object.values(ti.engines);\nti.summary.engines_ok      = engineStatuses.filter(s => s.startsWith('ok')).length;\nti.summary.engines_error   = engineStatuses.filter(s => s === 'error' || s.includes('failed')).length;\nti.summary.engines_skipped = engineStatuses.filter(s => s.startsWith('skipped')).length;\nti.summary.engines_limited = engineStatuses.filter(s => s.includes('429')).length;\nti.summary.engines_total   = engineStatuses.length;`,
+    `const engineStatuses  = Object.values(ti.engines);
+ti.summary.engines_ok      = engineStatuses.filter(s => s.startsWith('ok')).length;
+ti.summary.engines_error   = engineStatuses.filter(s => s === 'error' || s.includes('failed') || s.startsWith('auth_error')).length;
+ti.summary.engines_skipped = engineStatuses.filter(s => s.startsWith('skipped') || s.startsWith('not_found')).length;
+ti.summary.engines_limited = engineStatuses.filter(s => s.includes('429')).length;
+ti.summary.engines_total   = engineStatuses.length;
+
+const score = ti.summary.score;
+if      (score >= 20) ti.summary.verdict = 'malicious';
+else if (score >= 10) ti.summary.verdict = 'suspicious';
+else if (score >  0)  ti.summary.verdict = 'low_risk';
+else if (ti.summary.engines_ok === 0 && (ti.summary.engines_error > 0 || ti.summary.engines_limited > 0)) ti.summary.verdict = 'unverified_errors';
+else if (ti.summary.engines_ok === 0) ti.summary.verdict = 'no_iocs';
+else                  ti.summary.verdict = 'clean';`
+  );
+  return out;
+}
+
 const buildUnifiedAuditCode = (provider) => `// ═══════════════════════════════════════════════════════════════
 // UNIFIED AI PARSER + AUDIT BUILDER (${provider})
 // ═══════════════════════════════════════════════════════════════
 const _e = JSON.parse(JSON.stringify($('C — Aggregate TI').first().json._e));
+const itemJson = $input.item.json || {};
+const httpErr = itemJson.error || (itemJson.statusCode >= 400 ? { message: 'HTTP ' + itemJson.statusCode, status: itemJson.statusCode } : null);
+const hasProviderPayload = ${provider === 'Groq'
+  ? 'Boolean(itemJson?.choices?.[0]?.message?.content)'
+  : 'Boolean(itemJson?.candidates?.[0]?.content?.parts?.[0]?.text)'
+};
+
+if (httpErr || !hasProviderPayload) {
+  const thisErr = httpErr?.message || ('Empty/error response from ${provider}');
+${provider === 'Gemini'
+  ? `  const groqOut = $('C — AI Investigation Groq').first().json || {};
+  const groqErr = groqOut?.error?.message || (groqOut?.statusCode ? 'HTTP ' + groqOut.statusCode : 'unavailable');
+  throw new Error(\`AI_ALL_PROVIDERS_FAILED: Primary Groq (\${groqErr}) & Backup Gemini (\${thisErr}) both failed — configure API keys in .env\`);`
+  : `  throw new Error(\`GROQ_AI_PARSE_ERROR: \${thisErr}\`);`
+}
+}
 
 let raw = '{}';
 ${provider === 'Groq'
-  ? "try { raw = $input.item.json?.choices?.[0]?.message?.content || '{}'; } catch { raw = '{}'; }"
-  : "try { raw = $input.item.json?.candidates?.[0]?.content?.parts?.[0]?.text || '{}'; } catch { raw = '{}'; }"
+  ? "try { raw = itemJson?.choices?.[0]?.message?.content || '{}'; } catch { raw = '{}'; }"
+  : "try { raw = itemJson?.candidates?.[0]?.content?.parts?.[0]?.text || '{}'; } catch { raw = '{}'; }"
 }
 raw = raw.replace(/^\`\`\`json\\s*/i, '').replace(/^\`\`\`\\s*/i, '').replace(/\\s*\`\`\`$/i, '').trim();
 
@@ -731,7 +833,7 @@ return [{
 // ─────────────────────────────────────────────────────────────────────────────
 function buildFixedBaseline() {
   const wf = JSON.parse(JSON.stringify(orig));
-  wf.name = 'SOC L2 Wazuh-n8n Pipeline (Audited & Fixed Baseline)';
+  wf.name = 'SOC L2 SIEM-n8n Pipeline (Audited & Fixed Baseline)';
   wf.settings = { executionOrder: 'v1' };
 
   const setNodeCode = (name, jsCode, mode = 'runOnceForEachItem') => {
@@ -756,12 +858,17 @@ function buildFixedBaseline() {
   setNodeCode('C — SOC Alert Summarizer2', wf.nodes.find(x => x.name === 'C — SOC Alert Summarizer2').parameters.jsCode, 'runOnceForEachItem');
   setNodeCode('Result benchmarker', origBenchNode.parameters.jsCode, 'runOnceForEachItem');
 
-  // Fix Hybrid Analysis URL & empty header bug
+  // Fix Hybrid Analysis URL & required Falcon Sandbox User-Agent header
   const hybNode = wf.nodes.find(n => n.name === 'C — TI Hybrid Analysis1');
   if (hybNode) {
     hybNode.parameters.url = "=https://www.hybrid-analysis.com/api/v2/overview/{{ $('C — Extract IOCs').first().json._e.iocs.hashes[0] || '0000000000000000000000000000000000000000000000000000000000000000' }}";
-    delete hybNode.parameters.headerParameters;
-    delete hybNode.parameters.sendHeaders;
+    hybNode.parameters.sendHeaders = true;
+    hybNode.parameters.headerParameters = {
+      parameters: [
+        { name: 'User-Agent', value: 'Falcon Sandbox' },
+        { name: 'Accept', value: 'application/json' }
+      ]
+    };
     hybNode.credentials = { httpHeaderAuth: { id: 'hybrid-analysis-cred', name: 'Hybrid Analysis API' } };
   }
 
@@ -844,8 +951,8 @@ function buildFixedBaseline() {
 // ─────────────────────────────────────────────────────────────────────────────
 function buildEnterpriseSOAR() {
   const base = buildFixedBaseline();
-  const groqPromptBody = origGroqNode.parameters.jsonBody;
-  const geminiPromptBody = origGeminiNode.parameters.jsonBody;
+  const groqPromptBody = origGroqNode.parameters.jsonBody.replace(/MITRE \(Wazuh\)/g, 'MITRE (SIEM)');
+  const geminiPromptBody = origGeminiNode.parameters.jsonBody.replace(/MITRE \(Wazuh\)/g, 'MITRE (SIEM)');
 
   const nodes = [
     {
@@ -856,13 +963,13 @@ function buildEnterpriseSOAR() {
       position: [-2100, 1200],
       parameters: {
         httpMethod: 'POST',
-        path: 'wazuh-critical-groups',
+        path: 'soc-ingest',
         responseMode: 'responseNode',
         options: {}
       }
     },
     {
-      id: 'ent-ack-wazuh',
+      id: 'ent-ack-siem',
       name: 'C — ACK Security Ingress',
       type: 'n8n-nodes-base.respondToWebhook',
       typeVersion: 1.1,
@@ -955,7 +1062,7 @@ function buildEnterpriseSOAR() {
       position: [-860, 1180],
       credentials: { alienVaultApi: { id: 'otx-cred', name: 'AlienVault OTX API' } },
       parameters: {
-        url: "={{ ($env.OTX_BASE_URL || 'https://otx.alienvault.com/api/v1') + '/indicators/' + ($('C — Extract IOCs').first().json._e.iocs.urls[0] ? 'url/' + encodeURIComponent($('C — Extract IOCs').first().json._e.iocs.urls[0]) : $('C — Extract IOCs').first().json._e.iocs.domains[0] ? 'domain/' + $('C — Extract IOCs').first().json._e.iocs.domains[0] : 'domain/invalid.localhost') + '/general' }}",
+        url: "={{ ($env.OTX_BASE_URL || 'https://otx.alienvault.com/api/v1') + '/indicators/' + ($('C — Extract IOCs').first().json._e.iocs.urls[0] ? 'url/' + encodeURIComponent($('C — Extract IOCs').first().json._e.iocs.urls[0]) : $('C — Extract IOCs').first().json._e.iocs.domains[0] ? 'domain/' + $('C — Extract IOCs').first().json._e.iocs.domains[0] : $('C — Extract IOCs').first().json._e.iocs.ips[0] ? 'IPv4/' + $('C — Extract IOCs').first().json._e.iocs.ips[0] : 'domain/invalid.localhost') + '/general' }}",
         authentication: 'predefinedCredentialType',
         nodeCredentialType: 'alienVaultApi',
         options: { timeout: 8000 }
@@ -1004,6 +1111,13 @@ function buildEnterpriseSOAR() {
         url: "={{ ($env.HYBRID_BASE_URL || 'https://www.hybrid-analysis.com/api/v2') + '/overview/' + ($('C — Extract IOCs').first().json._e.iocs.hashes[0] || 'aabbccdd00000000000000000000000000000000000000000000000000000000') }}",
         authentication: 'predefinedCredentialType',
         nodeCredentialType: 'httpHeaderAuth',
+        sendHeaders: true,
+        headerParameters: {
+          parameters: [
+            { name: 'User-Agent', value: 'Falcon Sandbox' },
+            { name: 'Accept', value: 'application/json' }
+          ]
+        },
         options: { timeout: 10000 }
       }
     },
@@ -1029,7 +1143,7 @@ function buildEnterpriseSOAR() {
       type: 'n8n-nodes-base.code',
       typeVersion: 2,
       position: [-180, 1180],
-      parameters: { mode: 'runOnceForAllItems', jsCode: origAggNode.parameters.jsCode }
+      parameters: { mode: 'runOnceForAllItems', jsCode: patchEnterpriseAggregateTI(origAggNode.parameters.jsCode) }
     },
     // Throttled Batch + Primary AI + Clean Failover
     {
@@ -1267,7 +1381,7 @@ function buildEnterpriseSOAR() {
         width: 560,
         height: 360,
         color: 5,
-        content: "## 🛡️ ENTERPRISE SOC L2 SOAR PIPELINE (v2.0)\n\n**Architect:** Akash Jadon (https://akashworks.online)\n**Stack:** Wazuh SIEM → n8n → 5x Threat Intel → Groq/Gemini Failover → Slack + Jira + Linear + Audit CSV\n**Resilience:** Linked Error Trigger → PostgreSQL + Google Sheets Dead-Letter Sub-Workflow\n\nAll credentials stored strictly in n8n Credentials & `$env` variables (zero hardcoded secrets)."
+        content: "## 🛡️ ENTERPRISE SOC L2 SOAR PIPELINE (v2.0)\n\n**Architect:** Akash Jadon (https://akashworks.online)\n**Stack:** SIEM Telemetry → n8n → 5x Threat Intel → Groq/Gemini Failover → Slack + Jira + Linear + Audit CSV\n**Resilience:** Linked Error Trigger → PostgreSQL + Google Sheets Dead-Letter Sub-Workflow\n\nAll credentials stored strictly in n8n Credentials & `$env` variables (zero hardcoded secrets)."
       }
     }
   ];

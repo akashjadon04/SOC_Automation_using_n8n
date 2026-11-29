@@ -1,7 +1,7 @@
-# 🛡️ Wazuh SOC Automation Pipeline — update-13
+# 🛡️ Enterprise SOC L2 Automation Pipeline — Reference & Spec
 
-> **Automated Level 1/2 SOC triage pipeline** built on n8n + Wazuh SIEM/XDR.  
-> Receives live alerts, enriches them with 5 threat-intelligence engines, runs dual AI investigation (Groq + Gemini), deduplicates burst events, and delivers structured SOC reports to Telegram — all within seconds of alert ingestion.
+> **Automated Level 1/2 SOC triage pipeline** built on n8n + SIEM Telemetry.  
+> Receives live security alerts, enriches them with 5 threat-intelligence engines, runs dual AI investigation (Groq + Gemini failover), deduplicates burst events, dispatches Slack + Jira/Linear responses, and logs failures to a Dead-Letter Queue.
 
 ---
 
@@ -25,12 +25,12 @@
 
 ## Overview
 
-This workflow implements an automated **SOC Level 1/2 triage pipeline** that eliminates manual first-response effort for Wazuh SIEM alerts. It is designed to run 24/7 on a self-hosted n8n instance alongside a Wazuh Manager.
+This workflow implements an automated **SOC Level 1/2 triage pipeline** that eliminates manual first-response effort for SIEM alerts. It runs natively on self-hosted n8n or via Akash SOC Sentinel (`server.js`).
 
 **Key capabilities:**
 
-- Instantly ACKs Wazuh `integratord` webhook calls (200 OK) before any processing begins — preventing Wazuh timeouts
-- Normalises raw Wazuh payloads across three nesting levels (raw file, standard POST, curl/test double-wrap)
+- Instantly ACKs SIEM webhook calls (200 OK) before any processing begins — preventing forwarder timeouts
+- Normalises raw SIEM payloads across three nesting levels (raw file, standard POST, curl/test double-wrap)
 - Extracts IOCs (IPs, domains, URLs, SHA-256 hashes) automatically from alert data
 - Fans out to **5 threat-intelligence APIs in parallel** — AbuseIPDB, VirusTotal (IP), VirusTotal (Hash), AlienVault OTX, Hybrid Analysis
 - Aggregates and scores all TI results into a single unified threat-intel object with per-engine health tracking
@@ -44,9 +44,9 @@ This workflow implements an automated **SOC Level 1/2 triage pipeline** that eli
 ## Architecture
 
 ```
-Wazuh integratord
+SIEM Forwarder / integratord
        │
-       ▼  POST /webhook/wazuh-critical-groups
+       ▼  POST /webhook/soc-ingest
 ┌─────────────────┐
 │  Webhook        │  ← n8n webhook trigger
 │  Critical       │
@@ -54,7 +54,7 @@ Wazuh integratord
          │
          ▼
 ┌─────────────────┐      ┌──────────────────┐
-│  ACK Wazuh      │─────▶│  Enrich Alert    │  ← normalise _e object
+│  ACK Ingress    │─────▶│  Enrich Alert    │  ← normalise _e object
 │  (200 OK)       │      └────────┬─────────┘
 └─────────────────┘               │
                                   ▼
@@ -130,11 +130,11 @@ Wazuh integratord
 ## Pipeline Stages
 
 ### Stage 0 — Ingestion & ACK
-The `Webhook Critical` node receives the POST from Wazuh `integratord`. The `C — ACK Wazuh` node **immediately** returns `HTTP 200` with a JSON receipt before any processing starts. This is critical — Wazuh has a short timeout on webhook calls and will retry or error if the pipeline response is slow.
+The `Webhook Critical` node receives the POST from SIEM alert forwarders. The `C — ACK Security Ingress` node **immediately** returns `HTTP 200` with a JSON receipt before any processing starts, preventing forwarder webhook timeouts.
 
 ### Stage 1 — Alert Normalisation
-`Enrich Alert` unwraps the raw Wazuh payload across three possible nesting levels:
-- **Level 1** — direct raw alert (file-based or raw Wazuh format)
+`Enrich Alert` unwraps the raw SIEM payload across three possible nesting levels:
+- **Level 1** — direct raw alert JSON format
 - **Level 2** — standard webhook POST (`body.alert`)
 - **Level 3** — curl / n8n test mode double-wrapping (`body[0].body.alert`)
 
@@ -221,8 +221,8 @@ Burst alerts include an additional banner line and unique source IP list (+200�
 
 | Node Name | Type | Purpose |
 |-----------|------|---------|
-| `Webhook Critical` | Webhook | Entry point — receives Wazuh POST |
-| `C — ACK Wazuh` | Respond to Webhook | Instant 200 OK to prevent Wazuh timeout |
+| `Webhook Critical` | Webhook | Entry point — receives SIEM POST |
+| `C — ACK Security Ingress` | Respond to Webhook | Instant 200 OK to prevent webhook timeout |
 | `Enrich Alert` | Code | Normalise payload → build `_e` envelope |
 | `Alert Dedup Gate` | Code | In-memory dedup + burst flush logic |
 | `C — Extract IOCs` | Code | Extract IPs, domains, URLs, hashes from alert |
@@ -427,17 +427,17 @@ After importing the workflow, create the following credentials in **n8n → Sett
 
 | Component | Requirement |
 |-----------|-------------|
-| n8n | Self-hosted, v1.x+ recommended |
-| Wazuh Manager | Configured with `integratord` webhook pointing to n8n |
-| n8n host | Reachable from Wazuh Manager on port `5678` |
-| Webhook path | `/webhook/wazuh-critical-groups` |
-| Wazuh alert level | Set `level` threshold in `ossec.conf` integratord block |
+| n8n / Runner | Self-hosted n8n v1.x+ or `node server.js` |
+| SIEM Forwarder | Configured with webhook pointing to `soc-ingest` |
+| Reachability | Accessible from SIEM forwarder on port `5678` |
+| Webhook path | `/webhook/soc-ingest` (Enterprise) or `/webhook/wazuh-critical-groups` (compat alias) |
+| Alert level threshold | Set `level` threshold in SIEM config |
 
-**Wazuh `ossec.conf` integration block (reference):**
+**SIEM `integratord` / webhook integration block (reference):**
 ```xml
 <integration>
   <name>custom-webhook</name>
-  <hook_url>http://<N8N_HOST>:5678/webhook/wazuh-critical-groups</hook_url>
+  <hook_url>http://<N8N_HOST>:5678/webhook/soc-ingest</hook_url>
   <level>9</level>
   <alert_format>json</alert_format>
 </integration>
@@ -449,17 +449,14 @@ After importing the workflow, create the following credentials in **n8n → Sett
 
 1. **Clone or download** this repository
 2. Open your n8n instance → **Workflows → Import from file**
-3. Select `update-13-public.json`
-4. **Set all credentials** as described in [Credentials Setup](#credentials-setup)
-5. **Edit Telegram node** — replace `<YOUR_BOT_TOKEN>` and `<YOUR_CHAT_ID>`
-6. **Edit Groq node** — replace `<YOUR_GROQ_API_KEY>` in the Authorization header
-7. **Edit Gemini node** — replace `<YOUR_GEMINI_API_KEY>` in the URL parameter
-8. **Activate** the workflow
-9. Configure Wazuh `integratord` to POST to your n8n webhook URL
-10. **Test** by sending a sample alert payload:
+3. Import `soc-error-dead-letter.json` first and activate it, then import `soc-enterprise-soar.json`
+4. **Set all credentials** via n8n Credentials & `.env` (no hardcoded keys anywhere)
+5. **Activate** the workflow
+6. Point your SIEM webhook forwarder to your n8n / SOAR webhook URL
+7. **Test** by sending a sample alert payload:
 
 ```bash
-curl -X POST http://<N8N_HOST>:5678/webhook/wazuh-critical-groups \
+curl -X POST http://<N8N_HOST>:5678/webhook/soc-ingest \
   -H "Content-Type: application/json" \
   -d '{"rule":{"id":"5710","level":10,"description":"SSH brute force"},"agent":{"id":"001","name":"web-server-01"},"data":{"srcip":"198.51.100.42"}}'
 ```

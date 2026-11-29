@@ -1,6 +1,6 @@
 # SOC Automation SOAR — Empirical Audit & Performance Report
 
-**Generated:** 2026-11-29T17:52:53.130Z  
+**Generated:** 2026-11-29T18:52:16.814Z  
 **Architect:** [Akash Jadon](https://akashworks.online)  
 **Target Workflows:** `n8n_Workflow_+_Results/soc-enterprise-soar.json`, `soc-error-dead-letter.json`, `n8n_workflow_update-13-public.json`
 
@@ -27,23 +27,23 @@ During deep node-by-node auditing of the original workflow (`n8n_workflow_update
 ### Phase 1: 20 Diverse Critical/High Security Alerts (Full 8-Stage E2E Execution)
 
 - **Pipeline Scope:** Webhook Ingestion -> Immediate HTTP 200 ACK -> Enrich -> Dedup -> IOC Extract -> 5 Parallel Threat Intel APIs -> Aggregate TI -> Groq AI Triage -> Enterprise Summarizer -> Slack Block Kit -> Jira REST v3 -> Linear GraphQL -> Audit CSV & SQLite Store.
-- **Total Wall-Clock Time:** **653 ms** (30.63 alerts/sec end-to-end)
+- **Total Wall-Clock Time:** **532 ms** (37.59 alerts/sec end-to-end)
 - **Webhook Immediate ACK Latency:**
-  - p50: **28.21 ms**
-  - p95: **46.74 ms**
-  - p99: **46.74 ms**
-  - max: **46.74 ms**
+  - p50: **24.5 ms**
+  - p95: **42.14 ms**
+  - p99: **42.14 ms**
+  - max: **42.14 ms**
 - **Full Pipeline Completion Latency (Internal + Mock SaaS Mesh):**
-  - Mean: **239.05 ms**
-  - p50: **241 ms**
-  - p95: **343 ms**
-  - max: **343 ms**
+  - Mean: **200 ms**
+  - p50: **205 ms**
+  - p95: **261 ms**
+  - max: **261 ms**
 - **Completeness:** 20/20 Groq AI invocations, 20 Slack deliveries, 20 Jira issues, 20 Linear issues, 20 persisted Audit CSV rows, 20 SQLite `soc_audit_executions` records.
 
 ### Phase 2: 30-Alert DoS Storm (Alert Dedup Gate Efficacy)
 
 - **Storm Size:** 30 rapid duplicate alerts for GoldenEye DoS (`+1` initial + flushes at configured threshold 10).
-- **Storm Ingestion Time:** **285 ms** (105.3 alerts/sec)
+- **Storm Ingestion Time:** **233 ms** (128.8 alerts/sec)
 - **Downstream AI / TI Calls Executed:** **4 / 30**
 - **Computed Noise & Token Cost Reduction:** **86.7%** (26 redundant alerts absorbed cleanly without calling Threat Intel, LLMs, or ticketing APIs).
 

@@ -1,7 +1,7 @@
 {
   "name": "soc-automation-using-n8n",
   "version": "2.0.0",
-  "description": "Autonomous L2 SOC Automation & Enterprise SOAR Pipeline (Wazuh + n8n + 5x Threat Intel + Groq/Gemini Failover + Slack + Jira/Linear + Error Dead-Letter Queue)",
+  "description": "Autonomous L2 SOC Automation & Enterprise SOAR Engine (n8n + 5x Threat Intel + Groq/Gemini Failover + Slack + Jira/Linear + Postgres/Sheets DLQ)",
   "main": "server.js",
   "scripts": {
     "start": "node server.js --open",
@@ -15,7 +15,7 @@
   "keywords": [
     "soc-automation",
     "n8n",
-    "wazuh",
+    "siem",
     "soar",
     "incident-response",
     "threat-intelligence",

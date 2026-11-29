@@ -31,10 +31,10 @@ async function waitForExecutionCount(server, expectedCount, timeoutMs = 4000) {
 
 test('End-to-End Enterprise Flow: Immediate ACK, 5x TI, Groq L2, Slack, Jira, Linear, Audit CSV, Benign Suppression, Dedup Burst, LLM Failover, 429 Degradation, DLQ Error Trigger & Real curl', async () => {
   const tmpLogs = fs.mkdtempSync(path.join(os.tmpdir(), 'soc-e2e-'));
-  const server = new EnterpriseSOARServer({ port: 0, logsDir: tmpLogs });
+  const server = new EnterpriseSOARServer({ port: 0, logsDir: tmpLogs, useMockServices: true });
   await server.start();
 
-  const webhookUrl = `http://127.0.0.1:${server.port}/webhook/wazuh-critical-groups`;
+  const webhookUrl = `http://127.0.0.1:${server.port}/webhook/soc-ingest`;
   const lsassAlert = JSON.parse(fs.readFileSync(path.join(ROOT, 'mock-alert.json'), 'utf8'));
   const dosAlert = JSON.parse(fs.readFileSync(path.join(ROOT, 'mock-alerts', 'dos-goldeneye.json'), 'utf8'));
   const benignAlert = JSON.parse(fs.readFileSync(path.join(ROOT, 'mock-alerts', 'benign-maintenance.json'), 'utf8'));
@@ -276,5 +276,99 @@ test('Bug-Fixed Baseline Workflow (n8n_workflow_update-13-public.json) runs End-
     tgServer.closeAllConnections?.();
     await new Promise(r => tgServer.close(r));
     await mocks.stop();
+  }
+});
+
+test('Strict Zero-Fake Live Mode: Never starts local mocks, surfaces target URLs & honest HTTP/Config errors, and captures AI outages to DLQ', async () => {
+  const tmpLogs = fs.mkdtempSync(path.join(os.tmpdir(), 'soc-live-nofake-'));
+  // Spin up local HTTP server strictly simulating external 401 auth errors (not fake 200s!)
+  const authRejectServer = http.createServer((req, res) => {
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'Invalid API key provided', status: 401 } }));
+  });
+  await new Promise(r => authRejectServer.listen(0, '127.0.0.1', r));
+  const rejPort = authRejectServer.address().port;
+
+  const missingEnvPath = path.join(tmpLogs, 'nonexistent.env');
+  const server = new EnterpriseSOARServer({
+    port: 0,
+    logsDir: tmpLogs,
+    envPath: missingEnvPath,
+    env: {
+      ABUSEIPDB_BASE_URL: `http://127.0.0.1:${rejPort}/abuse`,
+      VT_BASE_URL: `http://127.0.0.1:${rejPort}/vt`,
+      OTX_BASE_URL: `http://127.0.0.1:${rejPort}/otx`,
+      HYBRID_BASE_URL: `http://127.0.0.1:${rejPort}/hybrid`,
+      GROQ_API_URL: `http://127.0.0.1:${rejPort}/groq`,
+      GEMINI_API_URL: `http://127.0.0.1:${rejPort}/gemini`,
+      AI_THROTTLE_WAIT_S: '0',
+      // Force empty credentials so Slack, Jira, Postgres & Sheets report honest config_missing
+      SLACK_WEBHOOK_URL: '',
+      SLACK_BOT_TOKEN: '',
+      JIRA_BASE_URL: 'https://your-org.atlassian.net',
+      JIRA_EMAIL: '',
+      JIRA_API_TOKEN: '',
+      POSTGRES_URL: '',
+      POSTGRES_HOST: '',
+      DLQ_GOOGLE_SHEET_ID: '',
+      GOOGLE_SHEETS_WEBHOOK_URL: ''
+    }
+  });
+  assert.equal(server.useMockServices, false, 'Default server must run in live mode');
+  assert.equal(server.mocks, null, 'MockEnterpriseServices must be null in live mode');
+
+  await server.start();
+  try {
+    const lsassAlert = JSON.parse(fs.readFileSync(path.join(ROOT, 'mock-alert.json'), 'utf8'));
+    const res = await fetch(`http://127.0.0.1:${server.port}/webhook/soc-ingest?wait=true`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(lsassAlert)
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    const exec = body.execution;
+
+    // Both Groq & Gemini returned real HTTP 401 -> must NOT fake AI verdict, must route to DLQ!
+    assert.equal(exec.ok, false, 'Pipeline must fail honestly when both Groq and Gemini fail auth');
+    assert.equal(exec.failedNode, 'C — Parse AI Fallback + Build AUDIT');
+    assert.ok(exec.error.includes('AI_ALL_PROVIDERS_FAILED'), `Expected honest AI failure message, got: ${exec.error}`);
+    assert.ok(exec.outputs && Object.keys(exec.outputs).length > 5, 'Failed execution preserves all upstream node outputs for inspection');
+
+    const tiStep = exec.steps.find(s => s.node === 'C — TI AbuseIPDB');
+    assert.equal(tiStep.status, 'auth_error');
+    assert.equal(tiStep.httpStatus, 401);
+    assert.ok(tiStep.targetUrl.includes('/abuse/check'), 'Step exposes real connected URL');
+    assert.ok(tiStep.error.includes('Invalid API key'), 'Step exposes real error body');
+
+    const groqStep = exec.steps.find(s => s.node === 'C — AI Investigation Groq');
+    assert.equal(groqStep.status, 'auth_error');
+    assert.equal(groqStep.httpStatus, 401);
+    assert.equal(groqStep.platform, 'Groq Cloud (Llama 3.3 70B)');
+
+    const gemStep = exec.steps.find(s => s.node === 'AI Investigation Gemini 2.5 Fallback');
+    assert.equal(gemStep.status, 'auth_error');
+    assert.equal(gemStep.httpStatus, 401);
+
+    // DLQ nodes must honestly report config_missing for unconfigured Postgres & Google Sheets (NEVER fake ok!)
+    assert.ok(exec.dlqResult, 'DLQ workflow triggered automatically');
+    const pgStep = exec.dlqResult.steps.find(s => s.node === 'DLQ — Write to PostgreSQL');
+    assert.equal(pgStep.status, 'config_missing', 'Postgres must honestly report config_missing when unconfigured');
+    assert.ok(pgStep.error.includes('CONFIG_MISSING'));
+
+    const gsStep = exec.dlqResult.steps.find(s => s.node === 'DLQ — Append to Google Sheets');
+    assert.equal(gsStep.status, 'config_missing', 'Google Sheets must honestly report config_missing when unconfigured');
+    assert.ok(gsStep.targetUrl.includes('sheets.googleapis.com'));
+
+    const slackDlqStep = exec.dlqResult.steps.find(s => s.node === 'DLQ — Notify Slack #soc-dlq-alerts');
+    assert.equal(slackDlqStep.status, 'config_missing', 'Slack DLQ must honestly report config_missing');
+
+    // Local SQLite still recorded the DLQ capture cleanly
+    assert.equal(server.store.listDeadLetters(10).length, 1);
+  } finally {
+    await server.stop();
+    authRejectServer.closeAllConnections?.();
+    await new Promise(r => authRejectServer.close(r));
+    fs.rmSync(tmpLogs, { recursive: true, force: true });
   }
 });
