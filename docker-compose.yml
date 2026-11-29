@@ -1,0 +1,40 @@
+version: '3.8'
+
+# ══════════════════════════════════════════════════════════════════════════════
+# SOC AUTOMATION PRODUCTION STACK — Wazuh + n8n + AI SecOps
+# Engineered & Maintained by Akash Jadon (https://akashworks.online)
+# ══════════════════════════════════════════════════════════════════════════════
+
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: soc-n8n-orchestrator
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      - N8N_BASIC_AUTH_ACTIVE=false
+      - N8N_HOST=0.0.0.0
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - WEBHOOK_URL=http://localhost:5678/
+      - GENERIC_TIMEZONE=UTC
+      - EXECUTIONS_DATA_PRUNE=true
+      - EXECUTIONS_DATA_MAX_AGE=168
+      # External AI & Threat Intel Engine Keys (configured via .env)
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - ABUSEIPDB_API_KEY=${ABUSEIPDB_API_KEY:-}
+      - VIRUSTOTAL_API_KEY=${VIRUSTOTAL_API_KEY:-}
+      - OTX_API_KEY=${OTX_API_KEY:-}
+      - HYBRID_ANALYSIS_API_KEY=${HYBRID_ANALYSIS_API_KEY:-}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n_Workflow_+_Results:/workflows:ro
+      - ./Master_Wazuh_Alerts_120.txt:/data/Master_Wazuh_Alerts_120.txt:ro
+
+volumes:
+  n8n_data:
+    name: soc_n8n_data
