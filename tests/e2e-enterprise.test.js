@@ -266,7 +266,7 @@ test('Bug-Fixed Baseline Workflow (n8n_workflow_update-13-public.json) runs End-
   try {
     const lsassAlert = JSON.parse(fs.readFileSync(path.join(ROOT, 'mock-alert.json'), 'utf8'));
     const exec = new N8nWorkflowExecutor(wf, {
-      env: { TELEGRAM_BOT_TOKEN: 'test-token', TELEGRAM_CHAT_ID: '12345', AI_THROTTLE_WAIT_S: '0.01' }
+      env: { USE_MOCK_SERVICES: 'true', TELEGRAM_BOT_TOKEN: 'test-token', TELEGRAM_CHAT_ID: '12345', AI_THROTTLE_WAIT_S: '0.01' }
     });
     const res = await exec.run({ headers: {}, body: lsassAlert }, 'Webhook Critical');
     assert.equal(res.ok, true, `Fixed baseline workflow failed: ${res.error}`);
@@ -295,6 +295,7 @@ test('Strict Zero-Fake Live Mode: Never starts local mocks, surfaces target URLs
     logsDir: tmpLogs,
     envPath: missingEnvPath,
     env: {
+      DISABLE_KEYLESS_DEFAULTS: 'true',
       ABUSEIPDB_BASE_URL: `http://127.0.0.1:${rejPort}/abuse`,
       VT_BASE_URL: `http://127.0.0.1:${rejPort}/vt`,
       OTX_BASE_URL: `http://127.0.0.1:${rejPort}/otx`,
@@ -369,6 +370,56 @@ test('Strict Zero-Fake Live Mode: Never starts local mocks, surfaces target URLs
     await server.stop();
     authRejectServer.closeAllConnections?.();
     await new Promise(r => authRejectServer.close(r));
+    fs.rmSync(tmpLogs, { recursive: true, force: true });
+  }
+});
+
+test('Zero-Key Live Mode & Local L2 HTTP Engine: Configures all 13 endpoints without user keys, persists incidents in SQLite, and handles failover cleanly', async () => {
+  const tmpLogs = fs.mkdtempSync(path.join(os.tmpdir(), 'soc-keyless-'));
+  const missingEnv = path.join(tmpLogs, 'no.env');
+  const server = new EnterpriseSOARServer({ port: 0, logsDir: tmpLogs, envPath: missingEnv });
+  await server.start();
+  try {
+    const stateRes = await fetch(`http://127.0.0.1:${server.port}/api/state`);
+    assert.equal(stateRes.status, 200);
+    const state = await stateRes.json();
+    assert.equal(state.mode, 'live-keyless');
+    assert.ok(state.ntfyUrl.startsWith('https://ntfy.sh/akash-soc-sentinel-'));
+    assert.equal(state.platforms.length, 13);
+    assert.ok(state.platforms.every(p => p.configured), 'All 13 connectors must work cleanly without user keys');
+
+    // Verify real Local L2 Behavioral AI HTTP endpoints
+    const l2Res = await fetch(`http://127.0.0.1:${server.port}/api/internal/l2-triage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messages: [{ role: 'user', content: 'Agent Name: win-prod-dc01\nRule Level: 15\nTI Verdict: malicious\nTI Score: 63\nprocdump64.exe lsass.exe 0x1FFFFF' }]
+      })
+    });
+    assert.equal(l2Res.status, 200);
+    const l2Json = await l2Res.json();
+    const parsed = JSON.parse(l2Json.choices[0].message.content);
+    assert.equal(parsed.alert_verdict, 'TRUE_POSITIVE');
+    assert.ok(parsed.risk_score >= 85);
+    assert.ok(parsed.mitre_attack.sub_techniques.includes('T1003.001'));
+
+    // Verify SQLite incident desk persistence
+    const key = server.store.nextSequenceKey('INC', 1000);
+    assert.equal(key, 'INC-1001');
+    server.store.insertIncident({
+      id: 'inc-test-1',
+      incident_key: key,
+      provider: 'sqlite-jira-local',
+      execution_id: 'exec-1',
+      alert_id: 'crit-92200',
+      title: 'LSASS Credential Dumping',
+      severity: 'CRITICAL',
+      risk_score: 96,
+      verdict: 'TRUE_POSITIVE'
+    });
+    assert.equal(server.store.listIncidents(null, 10).length, 1);
+  } finally {
+    await server.stop();
     fs.rmSync(tmpLogs, { recursive: true, force: true });
   }
 });

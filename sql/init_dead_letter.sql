@@ -52,3 +52,21 @@ CREATE TABLE IF NOT EXISTS soc_audit_executions (
 
 CREATE INDEX IF NOT EXISTS idx_audit_alert_id ON soc_audit_executions(alert_id);
 CREATE INDEX IF NOT EXISTS idx_audit_created_at ON soc_audit_executions(created_at);
+
+CREATE TABLE IF NOT EXISTS soc_incidents (
+    id              TEXT PRIMARY KEY,
+    incident_key    TEXT NOT NULL,
+    provider        TEXT NOT NULL,
+    execution_id    TEXT NOT NULL,
+    alert_id        TEXT NOT NULL,
+    title           TEXT NOT NULL,
+    severity        TEXT NOT NULL,
+    risk_score      INTEGER DEFAULT 0,
+    verdict         TEXT NOT NULL,
+    status          TEXT DEFAULT 'OPEN',
+    summary         TEXT,
+    external_url    TEXT,
+    created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_incidents_exec_id ON soc_incidents(execution_id);

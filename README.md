@@ -22,16 +22,16 @@
 **What Happens Automatically When an Alert Arrives (`POST /webhook/soc-ingest`):**
 1. **Instant Ingress ACK:** Responds HTTP `200 OK` immediately so upstream SIEM forwarders never time out.
 2. **Normalization & Noise Deduplication:** Standardizes Windows Sysmon, Suricata IDS, file integrity, and Linux audit events, then collapses repeated alert floods locally inside a 5-minute window (triggering grouped burst summaries at 10 hits).
-3. **5-Source Threat Intelligence Fan-Out:** Extracts public IPs, domains, URLs, and SHA-256 hashes (ignoring internal/trusted hosts) and queries **AbuseIPDB v2**, **VirusTotal IP**, **VirusTotal File**, **AlienVault OTX**, and **Hybrid Analysis v2** concurrently—displaying each node's real connected site URL, HTTP status, and errors.
-4. **Resilient AI Triage & Automatic Failover:** Investigates telemetry + MITRE ATT&CK + TI evidence using **Groq (`llama-3.3-70b-versatile`)**. If Groq fails or rate-limits (`401`/`429`/`503`), routes automatically to **Google Gemini 2.5 Flash Lite**. If *both* AI providers fail, throws to the **Dead-Letter Queue** rather than inventing a fake verdict.
-5. **Slack + Conditional Jira & Linear + Audit CSV:** Posts Block Kit alerts to **Slack**, opens **Jira Cloud** & **Linear** issues only for genuine/suspicious incidents (suppressing benign maintenance noise), and logs metrics to `logs/soc_benchmark_audit.csv` and SQLite.
-6. **Linked Error Trigger -> Dead-Letter Queue (`soc-error-dead-letter.json`):** Captures any pipeline exception or schema corruption, persists raw evidence locally to SQLite/JSONL, and syncs to **PostgreSQL (`soc_dead_letter_queue`)**, **Google Sheets API v4**, and **Slack `#soc-dlq-alerts`** (honestly surfacing `config_missing` / HTTP errors if unconfigured).
+3. **5-Source Live Threat Intelligence Fan-Out (Zero API Keys Required):** Extracts public IPs, domains, URLs, and SHA-256 hashes (ignoring internal/trusted hosts) and queries **Shodan InternetDB**, **GreyNoise Community**, **AlienVault OTX**, **CIRCL Hashlookup**, and **IP-API** live—or upgrades automatically to **AbuseIPDB**, **VirusTotal**, and **Hybrid Analysis** if keys exist in `.env`.
+4. **Resilient AI Triage & Automatic Failover:** Scores telemetry + MITRE ATT&CK + live TI evidence via our built-in **HTTP Local L2 Behavioral Engine** (zero API keys needed) with automatic upgrade to **Groq (`llama-3.3-70b-versatile`)** and **Google Gemini 2.5 Flash Lite** failover when keys are set.
+5. **Live Push Alerts + Incident Desk + Audit CSV:** Pushes live external notifications to **`https://ntfy.sh/<your-topic>`** (or Slack Block Kit), logs actionable `INC-xxxx` / `SOC-xxx` tickets to ACID SQLite (`soc_incidents`) (or Jira Cloud / Linear), and exports execution metrics to `logs/soc_benchmark_audit.csv`.
+6. **Linked Error Trigger -> Dead-Letter Queue (`soc-error-dead-letter.json`):** Captures any pipeline exception or schema corruption, persists full forensic evidence locally to SQLite/JSONL/CSV, syncs to PostgreSQL & Google Sheets if configured, and dispatches ops alerts cleanly.
 
 ---
 
-## ⚡ Quick Launch & Live Endpoint Testing
+## ⚡ Quick Launch (Zero API Keys Needed)
 
-> **Nothing is faked in Live Mode:** The server connects directly to real external platforms using your `.env` keys (`cp .env.example .env`) and probes every endpoint (`🔍 Test Sites` button or **`🔌 Platforms & Keys`** tab) so missing credentials, `401/403` auth errors, rate limits, and real `200 OK` responses are surfaced transparently per node.
+> **Works Real & Live Out-of-the-Box:** You do **not** need paid API keys to run a live end-to-end demo. All 5 Threat Intel APIs, live push notifications (`ntfy.sh`), L2 behavioral scoring, incident desk persistence, and dead-letter capture run live with 0 configuration—and you can inspect every real external URL and HTTP status inside **`🔌 Connections`**.
 
 ### Option A: One-Button / Single-Command Launch (Recommended)
 Double-click **`Start SOC Console.command`** (macOS Finder) OR run a single command:

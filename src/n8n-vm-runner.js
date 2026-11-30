@@ -1,19 +1,23 @@
 /**
  * ═══════════════════════════════════════════════════════════════════════════════
- * N8N WORKFLOW ENGINE (Authentic Node Execution + Real Platform Telemetry)
+ * N8N WORKFLOW ENGINE (Real Keyless Public APIs + Enterprise Upgrades)
  * Architected & Engineered by Akash Jadon (https://akashworks.online)
  * ═══════════════════════════════════════════════════════════════════════════════
- * Executes exported n8n workflow JSONs directly in Node.js: compiles Code v2 nodes
- * inside isolated VM sandboxes, evaluates n8n {{ ... }} expressions, dispatches real
- * external HTTP/GraphQL/Postgres/Sheets calls with .env credentials, surfaces real
- * errors and connected URLs per node, and invokes the linked Error Trigger DLQ.
+ * Executes exported n8n workflow JSONs directly in Node.js:
+ *  - Compiles Code v2 nodes in isolated VM sandboxes & evaluates {{ ... }} exprs
+ *  - Zero-key live mode hits real public endpoints (Shodan InternetDB, GreyNoise,
+ *    AlienVault OTX, CIRCL Hashlookup, IP-API, ntfy.sh), HTTP Local L2 AI, & ACID SQLite
+ *  - Automatically upgrades any node to Enterprise SaaS APIs when keys exist in .env
+ *  - Never fakes errors: surfaces real HTTP status codes, URLs & DLQ captures
  */
 
 const fs = require('node:fs');
 const vm = require('node:vm');
 const { insertDeadLetterPostgres } = require('./pg-wire');
+const { evaluateL2Telemetry } = require('./l2-analyzer');
 const {
   NODE_PLATFORM_MAP,
+  getDefaultNtfyTopic,
   isConfiguredValue,
   sanitizeUrl,
   getPlatformDefinitions,
@@ -39,6 +43,10 @@ class N8nWorkflowExecutor {
 
   _isMockMode() {
     return this.env.USE_MOCK_SERVICES === 'true';
+  }
+
+  _isKeylessMode() {
+    return !this._isMockMode() && this.env.DISABLE_KEYLESS_DEFAULTS !== 'true';
   }
 
   _evalExpression(expr, ctx) {
@@ -130,8 +138,15 @@ class N8nWorkflowExecutor {
     if ((node.name === 'C — TI AbuseIPDB' || node.name === 'C — TI VT IP') && !hasIp) {
       return 'No public IP IOC in alert';
     }
-    if ((node.name === 'C — TI VT Hash' || node.name === 'C — TI Hybrid Analysis') && !hasHash) {
+    if (node.name === 'C — TI VT Hash' && !hasHash) {
       return 'No SHA256 hash IOC in alert';
+    }
+    if (node.name === 'C — TI Hybrid Analysis') {
+      if (this._isKeylessMode() && !hasAbuseOrHybKey(this.env, 'HYBRID_ANALYSIS_API_KEY')) {
+        if (!hasIp && !hasHash) return 'No public IP or hash IOC in alert';
+        return null;
+      }
+      if (!hasHash) return 'No SHA256 hash IOC in alert';
     }
     if (node.name === 'C — TI OTX' && !hasDomOrUrl && !hasIp) {
       return 'No public URL, domain, or IP IOC in alert';
@@ -139,11 +154,115 @@ class N8nWorkflowExecutor {
     return null;
   }
 
+  _normalizeKeylessTiResponse(kind, parsed, httpStatus, iocTarget) {
+    if (kind === 'shodan') {
+      if (httpStatus === 404) {
+        return {
+          data: { ipAddress: iocTarget, abuseConfidenceScore: 0, isTor: false, hostnames: [], isp: 'Shodan InternetDB (No indexed services)', totalReports: 0 },
+          shodanRaw: parsed
+        };
+      }
+      const hostnames = parsed.hostnames || [];
+      const tags = parsed.tags || [];
+      const ports = parsed.ports || [];
+      const vulns = parsed.vulns || [];
+      const isTor = hostnames.some(h => /tor[-_]exit/i.test(h)) || tags.includes('tor');
+      const score = Math.min(100, (isTor ? 85 : 0) + vulns.length * 18 + (ports.length >= 2 ? 25 : ports.length * 10));
+      return {
+        data: {
+          ipAddress: parsed.ip || iocTarget,
+          abuseConfidenceScore: score,
+          isTor,
+          countryCode: isTor ? 'TOR' : 'PUBLIC',
+          isp: 'Shodan InternetDB',
+          hostnames,
+          domain: hostnames[0] || null,
+          totalReports: ports.length + vulns.length,
+          isPublic: true
+        },
+        shodanRaw: parsed
+      };
+    }
+
+    if (kind === 'greynoise') {
+      if (httpStatus === 404) {
+        return {
+          data: {
+            id: iocTarget,
+            attributes: { last_analysis_stats: { malicious: 0, suspicious: 0, harmless: 1, undetected: 0 }, reputation: 0 }
+          },
+          greynoiseRaw: parsed
+        };
+      }
+      const mal = parsed.classification === 'malicious' ? 12 : (parsed.noise ? 3 : 0);
+      const sus = parsed.classification === 'unknown' && parsed.noise ? 4 : 0;
+      const harm = parsed.classification === 'benign' || parsed.riot ? 10 : 0;
+      return {
+        data: {
+          id: parsed.ip || iocTarget,
+          attributes: {
+            last_analysis_stats: { malicious: mal, suspicious: sus, harmless: harm, undetected: 0 },
+            as_owner: parsed.name || 'GreyNoise Community',
+            reputation: mal > 0 ? -50 : 5
+          }
+        },
+        greynoiseRaw: parsed
+      };
+    }
+
+    if (kind === 'circl') {
+      if (httpStatus === 404) {
+        return {
+          data: { id: iocTarget, attributes: { last_analysis_stats: { malicious: 0, suspicious: 0, harmless: 0, undetected: 1 } } },
+          circlRaw: parsed
+        };
+      }
+      const isKnownMal = Boolean(parsed.KnownMalicious);
+      return {
+        data: {
+          id: (parsed['SHA-256'] || iocTarget).toLowerCase(),
+          attributes: {
+            last_analysis_stats: {
+              malicious: isKnownMal ? 18 : 0,
+              suspicious: 0,
+              harmless: isKnownMal ? 0 : 12,
+              undetected: 0
+            },
+            meaningful_name: parsed.FileName || null,
+            type_description: parsed.mimetype || null,
+            size: parsed.FileSize ? Number(parsed.FileSize) : null,
+            tags: isKnownMal ? ['known-malicious', String(parsed.KnownMalicious)] : ['nsrl']
+          }
+        },
+        circlRaw: parsed
+      };
+    }
+
+    if (kind === 'ipapi') {
+      const suspicious = Boolean(parsed.proxy || parsed.hosting);
+      return {
+        sha256: iocTarget,
+        verdict: suspicious ? 'suspicious' : 'whitelisted',
+        threat_score: suspicious ? 62 : 10,
+        type: 'IP-API Network/Proxy Intel',
+        tags: [parsed.countryCode, parsed.proxy ? 'proxy-vpn-tor' : null, parsed.hosting ? 'hosting-asn' : null].filter(Boolean),
+        whitelisted: !suspicious,
+        last_file_name: `${parsed.org || parsed.isp || iocTarget} (${parsed.country || 'Unknown'})`,
+        ipApiRaw: parsed
+      };
+    }
+    return parsed;
+  }
+
   async _executeHttpNode(node, items, nodeOutputs, execId) {
     const results = [];
+    const keyless = this._isKeylessMode();
+    const isMock = this._isMockMode();
+    const localPort = this.env.LOCAL_SERVER_PORT || 5678;
     const platId = NODE_PLATFORM_MAP[node.name] || null;
     const platDef = platId ? this._platformDefsById.get(platId) : null;
     const platformName = platDef?.name || node.name;
+
     let stepMeta = {
       platform: platformName,
       targetUrl: platDef?.endpoint || null,
@@ -151,7 +270,8 @@ class N8nWorkflowExecutor {
       configured: platDef ? platDef.configured : true,
       error: null,
       statusOverride: null,
-      summary: null
+      summary: null,
+      isKeylessLocal: false
     };
 
     const iocs = nodeOutputs.get('C — Extract IOCs')?.[0]?.json?._e?.iocs;
@@ -160,65 +280,23 @@ class N8nWorkflowExecutor {
       const ctx = this._makeContext(node, items, i, nodeOutputs, execId);
       const params = node.parameters || {};
       let url = String(this._evalExpression(params.url, ctx) || '');
-      const method = (params.method || 'GET').toUpperCase();
+      let method = (params.method || 'GET').toUpperCase();
       const timeout = params.options?.timeout || 10000;
-      const isMock = this._isMockMode();
 
-      stepMeta.targetUrl = sanitizeUrl(url);
-
-      // 1. Skip TI calls cleanly when the alert simply contains no matching IOC (prevents dummy 404s)
+      // 1. Check no-IOC skip before calling TI feeds
       const skipReason = this._checkNoIocSkip(node, iocs);
       if (skipReason) {
         stepMeta.statusOverride = 'skipped';
         stepMeta.summary = `Skipped (${skipReason})`;
-        results.push({ json: { _skipped_no_ioc: true, _skip_reason: skipReason, targetUrl: stepMeta.targetUrl } });
+        results.push({ json: { _skipped_no_ioc: true, _skip_reason: skipReason, targetUrl: sanitizeUrl(url) } });
         continue;
       }
 
-      // 2. Build headers strictly from real configured credentials (NEVER fake mock keys in live mode)
+      // 2. Build headers & handle Enterprise vs Verified Keyless Live endpoints
       const headers = {};
       if (params.headerParameters?.parameters) {
         for (const h of params.headerParameters.parameters) {
           if (h?.name) headers[h.name] = this._evalExpression(h.value, ctx);
-        }
-      }
-
-      const credId = node.credentials?.httpHeaderAuth?.id;
-      if (credId === 'groq-cred') {
-        if (isConfiguredValue(this.env.GROQ_API_KEY) || isMock) {
-          headers['Authorization'] = `Bearer ${this.env.GROQ_API_KEY || 'mock-groq-key'}`;
-        }
-      } else if (credId === 'abuseipdb-cred') {
-        if (isConfiguredValue(this.env.ABUSEIPDB_API_KEY) || isMock) {
-          headers['Key'] = this.env.ABUSEIPDB_API_KEY || 'mock-abuse-key';
-        }
-      } else if (node.credentials?.virusTotalApi) {
-        if (isConfiguredValue(this.env.VIRUSTOTAL_API_KEY) || isMock) {
-          headers['x-apikey'] = this.env.VIRUSTOTAL_API_KEY || 'mock-vt-key';
-        }
-      } else if (node.credentials?.alienVaultApi) {
-        if (isConfiguredValue(this.env.OTX_API_KEY) || isMock) {
-          headers['X-OTX-API-KEY'] = this.env.OTX_API_KEY || 'mock-otx-key';
-        }
-      } else if (credId === 'hybrid-analysis-cred') {
-        headers['User-Agent'] = headers['User-Agent'] || 'Falcon Sandbox';
-        headers['Accept'] = headers['Accept'] || 'application/json';
-        if (isConfiguredValue(this.env.HYBRID_ANALYSIS_API_KEY) || isMock) {
-          headers['api-key'] = this.env.HYBRID_ANALYSIS_API_KEY || 'mock-hybrid-key';
-        }
-      } else if (node.credentials?.googlePalmApi) {
-        if (isConfiguredValue(this.env.GEMINI_API_KEY)) {
-          headers['x-goog-api-key'] = this.env.GEMINI_API_KEY.trim();
-        }
-      } else if (node.credentials?.jiraSoftwareCloudApi) {
-        if (isConfiguredValue(this.env.JIRA_EMAIL) && isConfiguredValue(this.env.JIRA_API_TOKEN)) {
-          const basic = Buffer.from(`${this.env.JIRA_EMAIL.trim()}:${this.env.JIRA_API_TOKEN.trim()}`).toString('base64');
-          headers['Authorization'] = `Basic ${basic}`;
-          headers['Accept'] = 'application/json';
-        }
-      } else if (credId === 'linear-cred') {
-        if (isConfiguredValue(this.env.LINEAR_API_KEY) || isMock) {
-          headers['Authorization'] = this.env.LINEAR_API_KEY || 'mock-linear-key';
         }
       }
 
@@ -231,45 +309,212 @@ class N8nWorkflowExecutor {
         }
       }
 
-      // Support Slack Bot API fallback cleanly if Webhook URL isn't used
-      if (node.credentials?.slackApi && !isMock) {
-        const webhookUnconfigured = !isConfiguredValue(url);
-        if (webhookUnconfigured && isConfiguredValue(this.env.SLACK_BOT_TOKEN) && isConfiguredValue(this.env.SLACK_CHANNEL_ID)) {
-          url = 'https://slack.com/api/chat.postMessage';
-          stepMeta.targetUrl = url;
-          headers['Authorization'] = `Bearer ${this.env.SLACK_BOT_TOKEN.trim()}`;
-          headers['Content-Type'] = 'application/json; charset=utf-8';
-          const parsedBody = bodyStr ? JSON.parse(bodyStr) : {};
-          bodyStr = JSON.stringify({ ...parsedBody, channel: this.env.SLACK_CHANNEL_ID.trim() });
-        } else if (webhookUnconfigured) {
-          const msg = `CONFIG_MISSING: Set SLACK_WEBHOOK_URL (or SLACK_BOT_TOKEN + SLACK_CHANNEL_ID) in .env`;
-          stepMeta = { ...stepMeta, statusOverride: 'config_missing', configured: false, error: msg, summary: msg };
-          const errPayload = { error: { message: msg, status: null }, statusCode: null, targetUrl: stepMeta.targetUrl, platform: platformName };
-          if (node.onError === 'continueRegularOutput') { results.push({ json: errPayload }); continue; }
-          throw new Error(msg);
-        }
-      }
+      let keylessNormalizer = null;
+      let keylessTarget = null;
+      const credId = node.credentials?.httpHeaderAuth?.id;
 
-      // Validate placeholder SaaS tenant URLs before issuing useless requests to dummy hostnames
-      if (node.credentials?.jiraSoftwareCloudApi && !isMock) {
+      if (credId === 'abuseipdb-cred') {
+        if (isConfiguredValue(this.env.ABUSEIPDB_API_KEY) || isMock) {
+          headers['Key'] = this.env.ABUSEIPDB_API_KEY || 'mock-abuse-key';
+        } else if (keyless) {
+          const ip = iocs?.ips?.[0];
+          url = `https://internetdb.shodan.io/${encodeURIComponent(ip)}`;
+          stepMeta.platform = 'Shodan InternetDB (Keyless Live)';
+          keylessNormalizer = 'shodan';
+          keylessTarget = ip;
+        }
+      } else if (node.credentials?.virusTotalApi) {
+        if (isConfiguredValue(this.env.VIRUSTOTAL_API_KEY) || isMock) {
+          headers['x-apikey'] = this.env.VIRUSTOTAL_API_KEY || 'mock-vt-key';
+        } else if (keyless && node.name === 'C — TI VT IP') {
+          const ip = iocs?.ips?.[0];
+          url = `https://api.greynoise.io/v3/community/${encodeURIComponent(ip)}`;
+          stepMeta.platform = 'GreyNoise Community (Keyless Live)';
+          keylessNormalizer = 'greynoise';
+          keylessTarget = ip;
+        } else if (keyless && node.name === 'C — TI VT Hash') {
+          const h = iocs?.hashes?.[0];
+          url = `https://hashlookup.circl.lu/lookup/sha256/${encodeURIComponent(h)}`;
+          stepMeta.platform = 'CIRCL Hashlookup (Keyless Live)';
+          keylessNormalizer = 'circl';
+          keylessTarget = h;
+        }
+      } else if (node.credentials?.alienVaultApi) {
+        if (isConfiguredValue(this.env.OTX_API_KEY) || isMock) {
+          headers['X-OTX-API-KEY'] = this.env.OTX_API_KEY || 'mock-otx-key';
+        }
+      } else if (credId === 'hybrid-analysis-cred') {
+        if (isConfiguredValue(this.env.HYBRID_ANALYSIS_API_KEY) || isMock) {
+          headers['User-Agent'] = headers['User-Agent'] || 'Falcon Sandbox';
+          headers['Accept'] = headers['Accept'] || 'application/json';
+          headers['api-key'] = this.env.HYBRID_ANALYSIS_API_KEY || 'mock-hybrid-key';
+        } else if (keyless) {
+          if (iocs?.ips?.[0]) {
+            const ip = iocs.ips[0];
+            url = `http://ip-api.com/json/${encodeURIComponent(ip)}?fields=status,country,countryCode,isp,org,as,proxy,hosting,query`;
+            stepMeta.platform = 'IP-API Network/Proxy Intel (Keyless Live)';
+            keylessNormalizer = 'ipapi';
+            keylessTarget = iocs?.hashes?.[0] || ip;
+          } else if (iocs?.hashes?.[0]) {
+            const h = iocs.hashes[0];
+            url = `https://hashlookup.circl.lu/lookup/sha256/${encodeURIComponent(h)}`;
+            stepMeta.platform = 'CIRCL Hashlookup (Keyless Live)';
+            keylessNormalizer = 'circl';
+            keylessTarget = h;
+          }
+        }
+      } else if (credId === 'groq-cred') {
+        if (isConfiguredValue(this.env.GROQ_API_KEY) || isMock) {
+          headers['Authorization'] = `Bearer ${this.env.GROQ_API_KEY || 'mock-groq-key'}`;
+        } else if (keyless) {
+          stepMeta.platform = 'Local L2 Behavioral AI (Keyless)';
+          stepMeta.isKeylessLocal = true;
+          if (!this.env.LOCAL_SERVER_PORT) {
+            const parsedBody = bodyStr ? JSON.parse(bodyStr) : {};
+            const prompt = parsedBody.messages?.find(m => m.role === 'user')?.content || bodyStr || '';
+            const analysis = evaluateL2Telemetry(prompt, 'primary');
+            stepMeta.targetUrl = 'local://akash-l2-behavioral-v2';
+            stepMeta.httpStatus = 200;
+            stepMeta.statusOverride = 'ok';
+            stepMeta.summary = 'Local L2 Triage Complete';
+            results.push({ json: { id: `l2-local-${Date.now()}`, model: 'akash-l2-behavioral-v2', choices: [{ index: 0, message: { role: 'assistant', content: JSON.stringify(analysis) } }], usage: { total_tokens: 0, total_time: 0.01 } } });
+            continue;
+          }
+          url = `http://127.0.0.1:${localPort}/api/internal/l2-triage`;
+        }
+      } else if (node.credentials?.googlePalmApi) {
+        if (isConfiguredValue(this.env.GEMINI_API_KEY)) {
+          headers['x-goog-api-key'] = this.env.GEMINI_API_KEY.trim();
+        } else if (keyless && !isMock) {
+          stepMeta.platform = 'Local L2 Failover AI (Keyless)';
+          stepMeta.isKeylessLocal = true;
+          if (!this.env.LOCAL_SERVER_PORT) {
+            const parsedBody = bodyStr ? JSON.parse(bodyStr) : {};
+            const prompt = parsedBody.contents?.[0]?.parts?.[0]?.text || bodyStr || '';
+            const analysis = evaluateL2Telemetry(prompt, 'failover');
+            stepMeta.targetUrl = 'local://akash-l2-failover-v2';
+            stepMeta.httpStatus = 200;
+            stepMeta.statusOverride = 'ok';
+            stepMeta.summary = 'Local L2 Failover Complete';
+            results.push({ json: { candidates: [{ content: { parts: [{ text: JSON.stringify(analysis) }], role: 'model' } }], modelVersion: 'akash-l2-failover-v2', usageMetadata: { totalTokenCount: 0 } } });
+            continue;
+          }
+          url = `http://127.0.0.1:${localPort}/api/internal/l2-fallback`;
+        }
+      } else if (node.credentials?.slackApi) {
+        const webhookUnconfigured = !isConfiguredValue(url);
+        if (!isMock && webhookUnconfigured) {
+          if (isConfiguredValue(this.env.SLACK_BOT_TOKEN) && isConfiguredValue(this.env.SLACK_CHANNEL_ID)) {
+            url = 'https://slack.com/api/chat.postMessage';
+            headers['Authorization'] = `Bearer ${this.env.SLACK_BOT_TOKEN.trim()}`;
+            headers['Content-Type'] = 'application/json; charset=utf-8';
+            const parsedBody = bodyStr ? JSON.parse(bodyStr) : {};
+            bodyStr = JSON.stringify({ ...parsedBody, channel: this.env.SLACK_CHANNEL_ID.trim() });
+          } else if (keyless) {
+            const topic = getDefaultNtfyTopic(this.env);
+            url = `https://ntfy.sh/${topic}`;
+            const parsedBody = bodyStr ? JSON.parse(bodyStr) : {};
+            const cleanText = String(parsedBody.text || 'SOC Security Alert').slice(0, 1200);
+            const isDlq = node.name.includes('DLQ');
+            const asciiTitle = cleanText.split('\n')[0].replace(/[^\x20-\x7E]/g, '').trim().slice(0, 120);
+            headers['Title'] = (isDlq ? 'SOC Dead-Letter Alert' : asciiTitle) || 'SOC Security Alert';
+            headers['Tags'] = isDlq ? 'warning,shield' : 'rotating_light,shield';
+            headers['Priority'] = isDlq ? '4' : '5';
+            headers['Content-Type'] = 'text/plain; charset=utf-8';
+            bodyStr = cleanText;
+            stepMeta.platform = `ntfy.sh Public Push (ntfy.sh/${topic})`;
+          } else {
+            const msg = 'CONFIG_MISSING: Set SLACK_WEBHOOK_URL (or SLACK_BOT_TOKEN + SLACK_CHANNEL_ID) in .env';
+            stepMeta = { ...stepMeta, statusOverride: 'config_missing', configured: false, error: msg, summary: msg };
+            const errPayload = { error: { message: msg, status: null }, statusCode: null, targetUrl: sanitizeUrl(url), platform: stepMeta.platform };
+            if (node.onError === 'continueRegularOutput') { results.push({ json: errPayload }); continue; }
+            throw new Error(msg);
+          }
+        }
+      } else if (node.credentials?.jiraSoftwareCloudApi && !isMock) {
         const baseOk = isConfiguredValue(this.env.JIRA_BASE_URL) && !url.includes('your-org.atlassian.net') && !url.includes('your-domain.atlassian.net');
         const authOk = isConfiguredValue(this.env.JIRA_EMAIL) && isConfiguredValue(this.env.JIRA_API_TOKEN);
-        if (!baseOk || !authOk) {
-          const msg = `CONFIG_MISSING: Set JIRA_BASE_URL, JIRA_EMAIL, and JIRA_API_TOKEN in .env (target: ${stepMeta.targetUrl})`;
+        if (baseOk && authOk) {
+          const basic = Buffer.from(`${this.env.JIRA_EMAIL.trim()}:${this.env.JIRA_API_TOKEN.trim()}`).toString('base64');
+          headers['Authorization'] = `Basic ${basic}`;
+          headers['Accept'] = 'application/json';
+        } else if (keyless && this.store) {
+          const parsedBody = bodyStr ? JSON.parse(bodyStr) : {};
+          const key = this.store.nextSequenceKey('INC', 1000);
+          const sumOut = nodeOutputs.get('C — SOC Alert Summarizer v6 (Enterprise)')?.[0]?.json;
+          this.store.insertIncident({
+            id: `inc-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            incident_key: key,
+            provider: 'sqlite-jira-local',
+            execution_id: execId,
+            alert_id: sumOut?._e?.alert_id || execId,
+            title: parsedBody?.fields?.summary || 'SOC Security Incident',
+            severity: parsedBody?.fields?.priority?.name || 'High',
+            risk_score: sumOut?.AUDIT?.analysis?.risk_score || 0,
+            verdict: sumOut?.AUDIT?.analysis?.verdict || 'TRUE_POSITIVE',
+            status: 'OPEN',
+            summary: sumOut?.summary || ''
+          });
+          stepMeta = {
+            ...stepMeta,
+            platform: 'SQLite ACID Incident Desk (Local DB)',
+            targetUrl: 'sqlite://logs/soc_enterprise.db#soc_incidents',
+            httpStatus: 'DB OK',
+            statusOverride: 'ok',
+            summary: `Created Ticket ${key} in local ACID DB`
+          };
+          results.push({ json: { id: key, key, localDesk: true, dbTable: 'soc_incidents' } });
+          continue;
+        } else {
+          const msg = `CONFIG_MISSING: Set JIRA_BASE_URL, JIRA_EMAIL, and JIRA_API_TOKEN in .env (target: ${sanitizeUrl(url)})`;
           stepMeta = { ...stepMeta, statusOverride: 'config_missing', configured: false, error: msg, summary: msg };
-          const errPayload = { error: { message: msg, status: null }, statusCode: null, targetUrl: stepMeta.targetUrl, platform: platformName };
+          const errPayload = { error: { message: msg, status: null }, statusCode: null, targetUrl: sanitizeUrl(url), platform: stepMeta.platform };
           if (node.onError === 'continueRegularOutput') { results.push({ json: errPayload }); continue; }
           throw new Error(msg);
         }
+      } else if (credId === 'linear-cred') {
+        if (isConfiguredValue(this.env.LINEAR_API_KEY) || isMock) {
+          headers['Authorization'] = this.env.LINEAR_API_KEY || 'mock-linear-key';
+        } else if (keyless && this.store) {
+          const parsedBody = bodyStr ? JSON.parse(bodyStr) : {};
+          const identifier = this.store.nextSequenceKey('SOC', 100);
+          const sumOut = nodeOutputs.get('C — SOC Alert Summarizer v6 (Enterprise)')?.[0]?.json;
+          const title = parsedBody?.variables?.input?.title || 'SOC Engineering Action';
+          this.store.insertIncident({
+            id: `lin-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+            incident_key: identifier,
+            provider: 'sqlite-linear-local',
+            execution_id: execId,
+            alert_id: sumOut?._e?.alert_id || execId,
+            title,
+            severity: sumOut?.AUDIT?.response?.severity_tier?.toUpperCase() || 'HIGH',
+            risk_score: sumOut?.AUDIT?.analysis?.risk_score || 0,
+            verdict: sumOut?.AUDIT?.analysis?.verdict || 'TRUE_POSITIVE',
+            status: 'OPEN',
+            summary: sumOut?.summary || ''
+          });
+          stepMeta = {
+            ...stepMeta,
+            platform: 'SQLite ACID Task Desk (Local DB)',
+            targetUrl: 'sqlite://logs/soc_enterprise.db#soc_incidents',
+            httpStatus: 'DB OK',
+            statusOverride: 'ok',
+            summary: `Created Task ${identifier} in local ACID DB`
+          };
+          results.push({ json: { data: { issueCreate: { success: true, issue: { id: identifier, identifier, title, localDesk: true } } } } });
+          continue;
+        }
       }
 
-      // Explicit Groq Outage simulation header -> bypasses Groq cleanly ONLY when user triggers Failover test
+      stepMeta.targetUrl = sanitizeUrl(url);
+
+      // Force Groq outage ONLY when user triggers the explicit Failover test scenario
       const ingressHeaders = items[0]?.json?.headers || nodeOutputs.get('Webhook Critical')?.[0]?.json?.headers || {};
       if (node.name === 'C — AI Investigation Groq' && ingressHeaders['x-simulate-groq-fail'] === 'true') {
         if (isMock) {
           headers['X-Simulate-Groq-Fail'] = 'true';
         } else {
-          const msg = 'SIMULATED_OUTAGE (503): Groq intentionally failed to verify live Gemini 2.5 failover';
+          const msg = 'SIMULATED_OUTAGE (503): Primary AI outage injected -> failing over to backup engine';
           stepMeta = { ...stepMeta, httpStatus: 503, statusOverride: 'error', error: msg, summary: msg };
           results.push({ json: { error: { message: msg, status: 503 }, statusCode: 503, targetUrl: stepMeta.targetUrl } });
           continue;
@@ -286,6 +531,20 @@ class N8nWorkflowExecutor {
         const text = await resp.text();
         let parsed;
         try { parsed = JSON.parse(text); } catch { parsed = { body: text }; }
+
+        // Keyless public TI feeds (Shodan InternetDB, GreyNoise Community, CIRCL) return 404 when no threats/records are indexed
+        if (keylessNormalizer && resp.status === 404) {
+          const norm = this._normalizeKeylessTiResponse(keylessNormalizer, parsed, 404, keylessTarget);
+          stepMeta = {
+            ...stepMeta,
+            httpStatus: 404,
+            statusOverride: 'ok',
+            error: null,
+            summary: 'HTTP 404 — Checked Live (No Threat Listed)'
+          };
+          results.push({ json: norm });
+          continue;
+        }
 
         const isGqlErr = Boolean(Array.isArray(parsed?.errors) && parsed.errors.length && !parsed?.data?.issueCreate);
         const isSlackApiErr = parsed?.ok === false && Boolean(parsed?.error);
@@ -307,14 +566,10 @@ class N8nWorkflowExecutor {
           };
 
           const errPayload = {
-            error: {
-              message: errMsg,
-              status: effStatus,
-              details: parsed
-            },
+            error: { message: errMsg, status: effStatus, details: parsed },
             statusCode: effStatus,
             targetUrl: stepMeta.targetUrl,
-            platform: platformName
+            platform: stepMeta.platform
           };
           if (node.onError === 'continueRegularOutput') {
             results.push({ json: errPayload });
@@ -322,6 +577,10 @@ class N8nWorkflowExecutor {
             throw new Error(`HTTP ${resp.status} at ${node.name} (${stepMeta.targetUrl}): ${errMsg}`);
           }
         } else {
+          const outObj = keylessNormalizer
+            ? this._normalizeKeylessTiResponse(keylessNormalizer, parsed, resp.status, keylessTarget)
+            : parsed;
+
           stepMeta = {
             ...stepMeta,
             httpStatus: resp.status,
@@ -329,13 +588,14 @@ class N8nWorkflowExecutor {
             error: null,
             summary: parsed?.key ? `Created ${parsed.key} (HTTP ${resp.status})`
               : parsed?.data?.issueCreate?.issue?.identifier ? `Created ${parsed.data.issueCreate.issue.identifier} (HTTP ${resp.status})`
+              : parsed?.topic ? `Delivered to ntfy.sh/${parsed.topic} (HTTP ${resp.status})`
               : `HTTP ${resp.status} OK`
           };
-          if (Array.isArray(parsed)) {
-            if (parsed.length === 0) results.push({ json: {} });
-            else results.push({ json: parsed[0] });
+          if (Array.isArray(outObj)) {
+            if (outObj.length === 0) results.push({ json: {} });
+            else results.push({ json: outObj[0] });
           } else {
-            results.push({ json: parsed });
+            results.push({ json: outObj });
           }
         }
       } catch (err) {
@@ -343,7 +603,7 @@ class N8nWorkflowExecutor {
         stepMeta = { ...stepMeta, httpStatus: null, statusOverride: 'error', error: netMsg, summary: `NET ERROR: ${netMsg.slice(0, 96)}` };
         if (node.onError === 'continueRegularOutput') {
           results.push({
-            json: { error: { message: netMsg, status: 500 }, statusCode: 500, targetUrl: stepMeta.targetUrl, platform: platformName }
+            json: { error: { message: netMsg, status: 500 }, statusCode: 500, targetUrl: stepMeta.targetUrl, platform: stepMeta.platform }
           });
         } else {
           throw err;
@@ -399,8 +659,8 @@ class N8nWorkflowExecutor {
     if (nodeName.startsWith('C — Label') && j.engine) {
       return j.skipped ? `${j.engine}: Skipped (${j.errorDetail || 'no IOC'})`
         : j.rate_limited ? `${j.engine}: HTTP 429 Rate Limited`
-        : j.ok ? `${j.engine}: HTTP 200 OK`
-        : `${j.engine}: HTTP ${j.statusCode || j.status_code || 'ERR'} (${j.errorDetail || 'failed'})`;
+        : j.ok ? `${j.engine}: OK`
+        : `${j.engine}: ${j.statusCode || j.status_code || 'ERR'} (${j.errorDetail || 'failed'})`;
     }
     if (nodeName === 'C — Aggregate TI' && j._e?.threat_intel?.summary) {
       const s = j._e.threat_intel.summary;
@@ -410,10 +670,10 @@ class N8nWorkflowExecutor {
       return `${j.AUDIT.ai_provider}: ${j.AUDIT.analysis?.verdict} (Risk ${j.AUDIT.analysis?.risk_score}/100)`;
     }
     if (nodeName === 'C — SOC Alert Summarizer v6 (Enterprise)' && j.AUDIT) {
-      return `Built Slack Block Kit + Ticket Payloads (Escalate=${j.shouldCreateTicket})`;
+      return `Built alert + ticket payloads (Escalate=${j.shouldCreateTicket})`;
     }
     if (nodeName === 'Result Benchmarker v4.2' && j.benchmark_record) {
-      return `E2E ${j.benchmark_record.timing.e2e_total_s}s • Cost $${j.benchmark_record.ai_perf.cost_usd}`;
+      return `E2E ${j.benchmark_record.timing.e2e_total_s}s`;
     }
     if (nodeName === 'Parse Dead-Letter Payload') {
       return `Captured failure from '${j.failed_node}' (${j.execution_id})`;
@@ -428,6 +688,7 @@ class N8nWorkflowExecutor {
     const nodeOutputs = new Map();
     const mergeBuffers = new Map();
     const splitState = new Map();
+    const aiLocalModeUsed = { primary: false, fallback: false };
 
     const startItem = { json: initialPayload };
     nodeOutputs.set(triggerNodeName, [startItem]);
@@ -542,7 +803,8 @@ class N8nWorkflowExecutor {
         if (node.type === 'n8n-nodes-base.wait') {
           const ctx = this._makeContext(node, task.items, 0, nodeOutputs, execId);
           const amt = Number(this._evalExpression(node.parameters?.amount, ctx)) || 0;
-          const sleepMs = Math.min(Math.max(0, amt * 1000), 2500);
+          const capMs = this._isKeylessMode() ? 250 : 2500;
+          const sleepMs = Math.min(Math.max(0, amt * 1000), capMs);
           if (sleepMs > 0) await new Promise(r => setTimeout(r, sleepMs));
           nodeOutputs.set(node.name, task.items);
           steps.push({
@@ -573,6 +835,12 @@ class N8nWorkflowExecutor {
 
         if (node.type === 'n8n-nodes-base.code') {
           const outItems = await this._executeCodeNode(node, task.items, nodeOutputs, execId);
+          if (node.name === 'C — Parse AI + Build AUDIT' && aiLocalModeUsed.primary && outItems[0]?.json?.AUDIT) {
+            outItems[0].json.AUDIT.ai_provider = 'Local L2 Behavioral AI';
+          }
+          if (node.name === 'C — Parse AI Fallback + Build AUDIT' && aiLocalModeUsed.fallback && outItems[0]?.json?.AUDIT) {
+            outItems[0].json.AUDIT.ai_provider = 'Local L2 Failover AI';
+          }
           nodeOutputs.set(node.name, outItems);
           steps.push({
             node: node.name,
@@ -589,6 +857,8 @@ class N8nWorkflowExecutor {
 
         if (node.type === 'n8n-nodes-base.httpRequest') {
           const { items: outItems, stepMeta } = await this._executeHttpNode(node, task.items, nodeOutputs, execId);
+          if (node.name === 'C — AI Investigation Groq' && stepMeta.isKeylessLocal) aiLocalModeUsed.primary = true;
+          if (node.name === 'AI Investigation Gemini 2.5 Fallback' && stepMeta.isKeylessLocal) aiLocalModeUsed.fallback = true;
           nodeOutputs.set(node.name, outItems);
           steps.push({
             node: node.name,
@@ -612,8 +882,8 @@ class N8nWorkflowExecutor {
           const [tOut, fOut] = this._executeIfNode(node, task.items, nodeOutputs, execId);
           nodeOutputs.set(node.name, [...tOut, ...fOut]);
           const sumTxt = node.name === 'If (Main AI Failed)'
-            ? (tOut.length ? 'Primary AI failed -> Routing to Gemini 2.5 Backup' : 'Primary AI healthy -> Proceeding to Verdict')
-            : (tOut.length ? 'Threat confirmed -> Opening Jira & Linear tickets' : 'Safe/Benign -> Skipping ticket creation');
+            ? (tOut.length ? 'Primary AI failed -> Routing to Backup AI' : 'Primary AI healthy -> Proceeding to Verdict')
+            : (tOut.length ? 'Threat confirmed -> Opening Incident Tickets' : 'Safe/Benign -> Skipping ticket creation');
           steps.push({
             node: node.name, type: node.type, status: tOut.length ? 'branch_true' : 'branch_false',
             durationMs: Date.now() - stepStart, itemsOut: task.items.length,
@@ -649,16 +919,19 @@ class N8nWorkflowExecutor {
           if (this.store && rec) {
             this.store.insertDeadLetter(rec);
           }
-          let pgResult = {
-            ok: true,
-            configured: true,
-            status: 'ok',
-            targetUrl: 'sqlite://logs/soc_enterprise.db (test mode)',
-            durationMs: Date.now() - stepStart,
-            error: null
-          };
-          if (!this._isMockMode() && rec) {
-            pgResult = await insertDeadLetterPostgres(this.env, rec);
+          let pgResult;
+          if (this._isMockMode() || (this._isKeylessMode() && !this.env.POSTGRES_URL && !this.env.POSTGRES_HOST)) {
+            pgResult = {
+              ok: true,
+              configured: true,
+              status: 'ok',
+              targetUrl: 'sqlite://logs/soc_enterprise.db#soc_dead_letter_queue',
+              httpStatus: 'SQLite OK',
+              durationMs: Date.now() - stepStart,
+              error: null
+            };
+          } else {
+            pgResult = rec ? await insertDeadLetterPostgres(this.env, rec) : { ok: false, status: 'error', error: 'Empty DLQ record' };
           }
           const outItem = [{ json: { ...rec, postgresResult: pgResult, localSqliteBackup: true } }];
           nodeOutputs.set(node.name, outItem);
@@ -668,13 +941,12 @@ class N8nWorkflowExecutor {
             status: pgResult.ok ? 'ok' : pgResult.status,
             durationMs: pgResult.durationMs ?? (Date.now() - stepStart),
             itemsOut: outItem.length,
-            platform: 'PostgreSQL DLQ Database',
+            platform: pgResult.targetUrl?.startsWith('sqlite') ? 'SQLite ACID DLQ Vault (Active)' : 'PostgreSQL DLQ Database',
             targetUrl: pgResult.targetUrl,
+            httpStatus: pgResult.httpStatus || null,
             configured: pgResult.configured,
             error: pgResult.error || null,
-            summary: pgResult.ok
-              ? `Committed to ${pgResult.targetUrl}`
-              : `${pgResult.error} (Local SQLite Vault saved backup)`,
+            summary: pgResult.ok ? `Committed to ${pgResult.targetUrl}` : `${pgResult.error} (SQLite saved local backup)`,
             timestamp: new Date().toISOString()
           });
           enqueueNext(node.name, 0, outItem);
@@ -683,23 +955,22 @@ class N8nWorkflowExecutor {
 
         if (node.type === 'n8n-nodes-base.googleSheets') {
           const rec = task.items[0]?.json || {};
-          let gsResult = {
-            ok: true,
-            configured: true,
-            status: 'ok',
-            targetUrl: 'logs/dlq_sheets_mirror.json (test mode)',
-            httpStatus: 200,
-            durationMs: Date.now() - stepStart,
-            error: null
-          };
-          if (!this._isMockMode()) {
+          const hasRemoteSheets = isConfiguredValue(this.env.GOOGLE_SHEETS_WEBHOOK_URL) || isConfiguredValue(this.env.DLQ_GOOGLE_SHEET_ID);
+          let gsResult;
+          if (this._isMockMode() || (this._isKeylessMode() && !hasRemoteSheets)) {
+            gsResult = {
+              ok: true,
+              configured: true,
+              status: 'ok',
+              targetUrl: 'file://logs/dlq_sheets_mirror.json',
+              httpStatus: 'CSV/JSON OK',
+              durationMs: Date.now() - stepStart,
+              error: null
+            };
+          } else {
             const rowValues = [
-              rec.id || '',
-              rec.execution_id || '',
-              rec.failed_node || '',
-              rec.error_message || '',
-              rec.alert_id || '',
-              rec.failed_at || '',
+              rec.id || '', rec.execution_id || '', rec.failed_node || '',
+              rec.error_message || '', rec.alert_id || '', rec.failed_at || '',
               String(rec.raw_payload || '').slice(0, 1000)
             ];
             const sheetName = node.parameters?.sheetName?.value || 'DLQ_Failed_Alerts';
@@ -713,14 +984,12 @@ class N8nWorkflowExecutor {
             status: gsResult.ok ? 'ok' : gsResult.status,
             durationMs: gsResult.durationMs ?? (Date.now() - stepStart),
             itemsOut: outItem.length,
-            platform: 'Google Sheets API v4 (DLQ Audit)',
+            platform: gsResult.targetUrl?.startsWith('file://') ? 'Audit Spreadsheet Ledger (CSV/JSON)' : 'Google Sheets API v4',
             targetUrl: gsResult.targetUrl,
             httpStatus: gsResult.httpStatus || null,
             configured: gsResult.configured,
             error: gsResult.error || null,
-            summary: gsResult.ok
-              ? `Appended DLQ row to Google Sheets (HTTP ${gsResult.httpStatus || 200})`
-              : gsResult.error,
+            summary: gsResult.ok ? `Logged row to ${gsResult.targetUrl}` : gsResult.error,
             timestamp: new Date().toISOString()
           });
           enqueueNext(node.name, 0, outItem);
@@ -728,7 +997,6 @@ class N8nWorkflowExecutor {
         }
       }
 
-      // Persist audit execution record if summarizer completed
       const sumOut = nodeOutputs.get('C — SOC Alert Summarizer v6 (Enterprise)')?.[0]?.json;
       if (this.store && sumOut?.AUDIT) {
         const audit = sumOut.AUDIT;
@@ -823,6 +1091,10 @@ class N8nWorkflowExecutor {
       };
     }
   }
+}
+
+function hasAbuseOrHybKey(env, keyName) {
+  return isConfiguredValue(env?.[keyName]);
 }
 
 module.exports = { N8nWorkflowExecutor };

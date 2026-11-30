@@ -1,6 +1,6 @@
 /**
  * ═══════════════════════════════════════════════════════════════════════════════
- * SOC ENTERPRISE STORE — PostgreSQL-Compatible SQLite DLQ, Audit CSV & Sheets Log
+ * SOC ENTERPRISE STORE — ACID SQLite Incidents, DLQ, Audit CSV & Sheets Ledger
  * Architected & Engineered by Akash Jadon (https://akashworks.online)
  * ═══════════════════════════════════════════════════════════════════════════════
  */
@@ -28,6 +28,42 @@ class EnterpriseStore {
     this.db.exec(schemaSql);
   }
 
+  nextSequenceKey(prefix, startAt = 1000) {
+    const row = this.db.prepare('SELECT COUNT(*) AS cnt FROM soc_incidents WHERE provider = ?').get(prefix === 'INC' ? 'sqlite-jira-local' : 'sqlite-linear-local');
+    return `${prefix}-${startAt + Number(row?.cnt || 0) + 1}`;
+  }
+
+  insertIncident(inc) {
+    const stmt = this.db.prepare(`
+      INSERT OR REPLACE INTO soc_incidents (
+        id, incident_key, provider, execution_id, alert_id, title,
+        severity, risk_score, verdict, status, summary, external_url
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    stmt.run(
+      inc.id,
+      inc.incident_key,
+      inc.provider,
+      inc.execution_id,
+      inc.alert_id,
+      inc.title,
+      inc.severity,
+      inc.risk_score ?? 0,
+      inc.verdict,
+      inc.status || 'OPEN',
+      inc.summary || '',
+      inc.external_url || null
+    );
+    return inc;
+  }
+
+  listIncidents(provider = null, limit = 50) {
+    if (provider) {
+      return this.db.prepare('SELECT * FROM soc_incidents WHERE provider = ? ORDER BY created_at DESC LIMIT ?').all(provider, limit);
+    }
+    return this.db.prepare('SELECT * FROM soc_incidents ORDER BY created_at DESC LIMIT ?').all(limit);
+  }
+
   insertDeadLetter(record) {
     const stmt = this.db.prepare(`
       INSERT OR REPLACE INTO soc_dead_letter_queue (
@@ -53,7 +89,6 @@ class EnterpriseStore {
       record.failed_at
     );
 
-    // Mirror to JSONL + Google Sheets local simulation artifact
     fs.appendFileSync(this.dlqJsonlPath, JSON.stringify(record) + '\n', 'utf8');
 
     let sheets = [];
@@ -115,7 +150,6 @@ class EnterpriseStore {
     if (!csvText) return;
     const lines = csvText.split('\n');
     if (!fs.existsSync(this.csvPath)) {
-      // Ensure header exists on first write
       const hasHeader = lines[0].startsWith('id,alert_id,');
       if (!hasHeader) {
         const header = [
@@ -132,7 +166,6 @@ class EnterpriseStore {
         fs.writeFileSync(this.csvPath, csvText + '\n', 'utf8');
       }
     } else {
-      // Append only the data row (skip header if benchmarker emitted it)
       const dataLine = lines[0].startsWith('id,alert_id,') ? lines.slice(1).join('\n') : csvText;
       if (dataLine.trim()) {
         fs.appendFileSync(this.csvPath, dataLine + '\n', 'utf8');
@@ -154,7 +187,7 @@ class EnterpriseStore {
   }
 
   reset() {
-    this.db.exec('DELETE FROM soc_dead_letter_queue; DELETE FROM soc_audit_executions;');
+    this.db.exec('DELETE FROM soc_dead_letter_queue; DELETE FROM soc_audit_executions; DELETE FROM soc_incidents;');
     for (const p of [this.csvPath, this.dlqJsonlPath, this.sheetsAuditPath]) {
       if (fs.existsSync(p)) fs.unlinkSync(p);
     }
