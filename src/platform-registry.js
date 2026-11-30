@@ -4,7 +4,7 @@
  * Architected & Engineered by Akash Jadon (https://akashworks.online)
  * ═══════════════════════════════════════════════════════════════════════════════
  * Keyless-by-default real connectivity: connects out-of-the-box to 5 real public
- * keyless security APIs (Shodan InternetDB, GreyNoise Community, AlienVault OTX,
+ * keyless security APIs (Shodan InternetDB, StopForumSpam API, AlienVault OTX,
  * CIRCL Hashlookup, IP-API), ntfy.sh public push channel, HTTP Local L2 Triage,
  * and ACID SQLite storage—upgrading automatically whenever .env SaaS keys are added.
  */
@@ -197,11 +197,11 @@ function getPlatformDefinitions(env = {}) {
     },
     {
       id: 'virustotal_ip',
-      name: hasVt ? 'VirusTotal v3 (IP)' : (keylessOk ? 'GreyNoise Community (Keyless Live)' : 'VirusTotal v3 (IP)'),
+      name: hasVt ? 'VirusTotal v3 (IP)' : (keylessOk ? 'StopForumSpam API (Keyless Live)' : 'VirusTotal v3 (IP)'),
       modeLabel: hasVt ? 'Enterprise Key' : (keylessOk ? 'Keyless Live API' : 'Key Required'),
-      category: 'Threat Intelligence (IP Noise)',
+      category: 'Threat Intelligence (IP Reputation)',
       nodes: ['C — TI VT IP'],
-      endpoint: hasVt ? 'https://www.virustotal.com/api/v3/ip_addresses/{ip}' : (keylessOk ? 'https://api.greynoise.io/v3/community/{ip}' : 'https://www.virustotal.com/api/v3/ip_addresses/{ip}'),
+      endpoint: hasVt ? 'https://www.virustotal.com/api/v3/ip_addresses/{ip}' : (keylessOk ? 'https://api.stopforumspam.org/api?ip={ip}&json' : 'https://www.virustotal.com/api/v3/ip_addresses/{ip}'),
       envKeys: ['VIRUSTOTAL_API_KEY'],
       configured: hasVt || keylessOk,
       masked: hasVt ? maskSecret(env.VIRUSTOTAL_API_KEY) : (keylessOk ? 'Public Keyless API' : null)
@@ -553,7 +553,7 @@ async function probeAllPlatforms(env = {}) {
         return { ...base, ...r };
       }
       if (keylessOk) {
-        const r = await probeHttp('https://api.greynoise.io/v3/community/185.220.101.42');
+        const r = await probeHttp('https://api.stopforumspam.org/api?ip=185.220.101.42&json');
         return { ...base, ...r };
       }
       return { ...base, ...(await probeHttp('https://www.virustotal.com/api/v3/ip_addresses/8.8.8.8')) };
@@ -561,7 +561,7 @@ async function probeAllPlatforms(env = {}) {
 
     if (p.id === 'otx') {
       const headers = isConfiguredValue(env.OTX_API_KEY) ? { 'X-OTX-API-KEY': env.OTX_API_KEY.trim() } : {};
-      const r = await probeHttp('https://otx.alienvault.com/api/v1/indicators/IPv4/185.220.101.42/general', { headers });
+      const r = await probeHttp('https://otx.alienvault.com/api/v1/indicators/domain/c2-dropper.evil-infra.top/general', { headers });
       return { ...base, ...r };
     }
 

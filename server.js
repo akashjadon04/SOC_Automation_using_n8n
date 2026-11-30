@@ -5,7 +5,7 @@
  * Engineered & Architected by Akash Jadon (https://akashworks.online)
  * ═══════════════════════════════════════════════════════════════════════════════
  * Zero-Key Live SOAR Engine: works out-of-the-box against real public keyless
- * threat feeds (Shodan InternetDB, GreyNoise Community, AlienVault OTX, CIRCL
+ * threat feeds (Shodan InternetDB, StopForumSpam API, AlienVault OTX, CIRCL
  * Hashlookup, IP-API), ntfy.sh public push channel, HTTP Local L2 Behavioral AI,
  * and ACID SQLite persistence—seamlessly upgrading when enterprise .env keys exist.
  */
@@ -1072,7 +1072,7 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
       <span style="font-size: 1.4rem;">🛡️</span>
       <div>
         <div style="font-weight: 800; font-size: 0.98rem;">AKASH SOC SENTINEL</div>
-        <div style="font-size: 0.69rem; color: var(--muted);">Live Keyless TI (Shodan • GreyNoise • OTX • CIRCL • IP-API) • ntfy.sh • ACID Incident DB • DLQ</div>
+        <div style="font-size: 0.69rem; color: var(--muted);">Live Keyless TI (Shodan • StopForumSpam • OTX • CIRCL • IP-API) • ntfy.sh • ACID Incident DB • DLQ</div>
       </div>
       <span class="pill" id="livePill">LIVE</span>
       <span class="pill" id="platPill" style="cursor:pointer;" onclick="showTab('platforms', document.getElementById('tabBtnPlatforms'))">🔌 Checking Sites...</span>
@@ -1092,7 +1092,7 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
   <div class="guide-banner">
     <div>
       <div style="font-size:0.84rem;font-weight:800;color:#fff;margin-bottom:0.18rem;">100% Live Without Keys — Click Any Scenario Below</div>
-      <div style="font-size:0.74rem;color:#cbd5e1;line-height:1.4;">Works live out-of-the-box using real keyless security feeds (<b>Shodan InternetDB</b>, <b>GreyNoise</b>, <b>AlienVault OTX</b>, <b>CIRCL Hashlookup</b>, <b>IP-API</b>), real <b>ntfy.sh</b> push alerts, Local L2 Behavioral triage, and ACID SQLite tickets/DLQ. Optionally upgrade any node with paid keys in <b>🔌 Connections</b>.</div>
+      <div style="font-size:0.74rem;color:#cbd5e1;line-height:1.4;">Works live out-of-the-box using real keyless security feeds (<b>Shodan InternetDB</b>, <b>StopForumSpam</b>, <b>AlienVault OTX</b>, <b>CIRCL Hashlookup</b>, <b>IP-API</b>), real <b>ntfy.sh</b> push alerts, Local L2 Behavioral triage, and ACID SQLite tickets/DLQ. Optionally upgrade any node with paid keys in <b>🔌 Connections</b>.</div>
     </div>
     <button class="hdr-btn" style="background:#2563eb;border-color:#3b82f6;color:white;" onclick="triggerDemo('lsass', this)">⚡ Run Live Attack Demo</button>
   </div>
@@ -1222,7 +1222,7 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
       { id: 'C — Extract IOCs', label: 'Extract IOCs', sub: 'IP / URL / Hash', icon: '🔍', x: 756, y: 12 },
 
       { id: 'C — TI AbuseIPDB', altNode: 'C — Label AbuseIPDB', label: 'Shodan / AbuseIP', sub: 'internetdb.shodan.io', icon: '🛡️', x: 20, y: 102 },
-      { id: 'C — TI VT IP', altNode: 'C — Label VT IP', label: 'GreyNoise / VT IP', sub: 'api.greynoise.io', icon: '🦠', x: 204, y: 102 },
+      { id: 'C — TI VT IP', altNode: 'C — Label VT IP', label: 'StopForumSpam / VT IP', sub: 'api.stopforumspam.org', icon: '🦠', x: 204, y: 102 },
       { id: 'C — TI OTX', altNode: 'C — Label OTX', label: 'AlienVault OTX', sub: 'otx.alienvault.com', icon: '👽', x: 388, y: 102 },
       { id: 'C — TI VT Hash', altNode: 'C — Label VT Hash', label: 'CIRCL / VT Hash', sub: 'hashlookup.circl.lu', icon: '🔐', x: 572, y: 102 },
       { id: 'C — TI Hybrid Analysis', altNode: 'C — Label Hybrid', label: 'IP-API / Hybrid', sub: 'ip-api.com', icon: '🧪', x: 756, y: 102 },
@@ -1460,7 +1460,7 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
       var pane = document.getElementById('simpleOutcomePane');
       var target = data.executions.find(function(e) { return e.executionId === selectedExecId; }) || data.executions[0];
       if (!target) {
-        pane.innerHTML = '<div class="story-card"><div style="font-weight:700;font-size:0.9rem;">Ready — Live Keyless Security Pipeline</div><p style="font-size:0.79rem;color:var(--muted);margin-top:0.25rem;">Click <b>LSASS Credential Theft</b> on the left to query Shodan, GreyNoise, AlienVault OTX, CIRCL Hashlookup &amp; IP-API live, score the attack, send a real <b>ntfy.sh</b> push notification, and open an ACID incident ticket.</p></div>';
+        pane.innerHTML = '<div class="story-card"><div style="font-weight:700;font-size:0.9rem;">Ready — Live Keyless Security Pipeline</div><p style="font-size:0.79rem;color:var(--muted);margin-top:0.25rem;">Click <b>LSASS Credential Theft</b> on the left to query Shodan, StopForumSpam, AlienVault OTX, CIRCL Hashlookup &amp; IP-API live, score the attack, send a real <b>ntfy.sh</b> push notification, and open an ACID incident ticket.</p></div>';
         return;
       }
 
@@ -1804,7 +1804,7 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
       document.getElementById('tab-telemetry').innerHTML =
         '<div class="grid-metrics" style="margin-bottom:0.9rem;">' +
           '<div class="metric"><div class="val">' + esc(ti.AbuseIPDB || 0) + '</div><div class="lbl">Shodan / AbuseIPDB</div></div>' +
-          '<div class="metric"><div class="val">' + esc((ti.VT_IP || 0) + (ti.VT_Hash || 0)) + '</div><div class="lbl">GreyNoise / CIRCL / VT</div></div>' +
+          '<div class="metric"><div class="val">' + esc((ti.VT_IP || 0) + (ti.VT_Hash || 0)) + '</div><div class="lbl">StopForumSpam / CIRCL / VT</div></div>' +
           '<div class="metric"><div class="val">' + esc(ti.OTX || 0) + '</div><div class="lbl">AlienVault OTX</div></div>' +
           '<div class="metric"><div class="val">' + esc(ti.HybridAnalysis || 0) + '</div><div class="lbl">IP-API / Hybrid</div></div>' +
         '</div>' +

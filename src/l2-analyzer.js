@@ -5,24 +5,38 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  * Real HTTP endpoint engine used seamlessly when zero external LLM API keys are set.
  * Scores genuine behavioral/Sysmon/network signals + live TI responses (Shodan,
- * GreyNoise, OTX, CIRCL, IP-API) cleanly without pretending to be a cloud LLM.
+ * StopForumSpam, OTX, CIRCL, IP-API) cleanly without pretending to be a cloud LLM.
  */
 
 function evaluateL2Telemetry(promptText = '', mode = 'primary') {
   const txt = String(promptText || '');
   const lower = txt.toLowerCase();
 
-  // Extract explicit metrics passed inside the workflow prompt text
+  let jsonPrompt = null;
+  if (txt.trim().startsWith('{')) {
+    try { jsonPrompt = JSON.parse(txt); } catch {}
+  }
+
+  // Extract explicit metrics passed inside the workflow prompt text (plain text or Gemini JSON payload)
   const pick = (rx) => {
     const m = txt.match(rx);
     return m ? m[1].trim() : null;
   };
-  const agent = pick(/Agent Name\s*:\s*([^\n]+)/i) || pick(/Host\s*:\s*([^\n(]+)/i) || 'endpoint-unknown';
-  const ruleLevel = Number(pick(/Rule Level\s*:\s*(\d+)/i) || 0);
-  const srcIp = pick(/Src IP\s*:\s*([^\n|]+)/i);
-  const sha256 = pick(/SHA256\s*:\s*([a-fA-F0-9]{64})/i);
-  const tiVerdict = (pick(/TI Verdict\s*:\s*([^\n]+)/i) || 'unknown').toLowerCase();
-  const tiScore = Number(pick(/TI Score\s*:\s*(\d+)/i) || 0);
+  const meta = jsonPrompt?.alert_metadata || {};
+  const pe = jsonPrompt?.primary_evidence || {};
+  const st = jsonPrompt?.security_telemetry || {};
+  const alertObj = st?.alert_details || {};
+
+  const agent = meta?.host?.agent_name
+    || pick(/^\s*Agent(?:\s+Name)?\s*:\s*([^\n]+)/im)
+    || pick(/^\s*Host\s*:\s*([^\n(]+)/im)
+    || 'endpoint-unknown';
+  const ruleLevel = Number(pe.rule_level ?? alertObj.rule_level ?? pick(/^\s*(?:Rule\s+)?Level\s*:\s*(\d+)/im) ?? 0);
+  const firedTimes = Number(alertObj.fired_times ?? pick(/^\s*Fired\s*:\s*(\d+)/im) ?? 0);
+  const srcIp = st?.network?.src_ip || pe?.src_ip || st?.iocs?.ips?.[0] || pick(/^\s*Src IP\s*:\s*([^\n|]+)/im) || null;
+  const sha256 = st?.sysmon_process?.hashes?.sha256 || st?.iocs?.hashes?.[0] || pick(/SHA256\s*:\s*([a-fA-F0-9]{64})/i) || null;
+  const tiVerdict = String(st?.threat_intel_summary?.verdict || pick(/^\s*(?:TI\s+)?Verdict\s*:\s*([^\n]+)/im) || 'unknown').toLowerCase();
+  const tiScore = Number(st?.threat_intel_summary?.score ?? pick(/^\s*TI Score\s*:\s*(\d+)/im) ?? 0);
 
   const isBenignMaintenance =
     (lower.includes('maintenance') || lower.includes('wuauserv') || lower.includes('windowsupdate')) &&
@@ -97,11 +111,19 @@ function evaluateL2Telemetry(promptText = '', mode = 'primary') {
     indicators.push('LSASS memory access mask 0x1FFFFF via Sysmon / procdump64.exe');
   }
   if (isDos) {
-    score += 30;
+    score += 35;
     tactics.add('Impact');
     techniques.add('T1498');
     subTechs.add('T1498.001');
     indicators.push('High-rate HTTP connection exhaustion / Suricata DoS signature');
+  }
+  if (firedTimes >= 100) {
+    score += 18;
+    indicators.push(`Sustained rule burst frequency (${firedTimes} fired events)`);
+  }
+  if (lower.includes('proxy-vpn-tor') || lower.includes('hosting-asn')) {
+    score += 8;
+    indicators.push('Source infrastructure flagged as cloud hosting/proxy ASN');
   }
   if (isBurst) {
     score = Math.max(score, 86);
@@ -110,7 +132,7 @@ function evaluateL2Telemetry(promptText = '', mode = 'primary') {
 
   if (lower.includes('tor-exit') || lower.includes('tor_exit') || lower.includes('"noise":true') || lower.includes('knownmalicious')) {
     score = Math.max(score, 90);
-    indicators.push('Live Shodan/GreyNoise/CIRCL feed confirmed malicious Tor/malware indicator');
+    indicators.push('Live Shodan/StopForumSpam/CIRCL feed confirmed malicious Tor/malware indicator');
   }
 
   score = Math.min(99, Math.max(ruleLevel * 4, score));
@@ -167,7 +189,7 @@ function evaluateL2Telemetry(promptText = '', mode = 'primary') {
     detection_improvements: [`Monitor rule & attacker indicator ${srcIp || ''} across perimeter sensors`],
     threat_actor_profile: isLsass ? 'Credential harvesting / Tor-assisted C2 operator' : null,
     zero_day_indicators: [],
-    analyst_notes: `Evaluated deterministically by Akash Local L2 Behavioral Engine (${mode}) combining live Shodan/GreyNoise/OTX/CIRCL/IP-API feeds.`
+    analyst_notes: `Evaluated deterministically by Akash Local L2 Behavioral Engine (${mode}) combining live Shodan/StopForumSpam/OTX/CIRCL/IP-API feeds.`
   };
 }
 

@@ -403,6 +403,57 @@ test('Zero-Key Live Mode & Local L2 HTTP Engine: Configures all 13 endpoints wit
     assert.ok(parsed.risk_score >= 85);
     assert.ok(parsed.mitre_attack.sub_techniques.includes('T1003.001'));
 
+    // Regression: verify padded workflow headers (Level / Fired / Agent / Verdict) classify DoS flood TRUE_POSITIVE
+    const dosPromptRes = await fetch(`http://127.0.0.1:${server.port}/api/internal/l2-triage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        messages: [{ role: 'user', content: 'Rule Desc  : DoS GoldenEye HTTP flood\nLevel      : 13\nFired      : 4812 times\nAgent      : ubuntu-edge-gw01\nSrc IP     : 18.219.211.138\nVerdict    : clean\nTI Score   : 0' }]
+      })
+    });
+    assert.equal(dosPromptRes.status, 200);
+    const dosParsed = JSON.parse((await dosPromptRes.json()).choices[0].message.content);
+    assert.equal(dosParsed.alert_verdict, 'TRUE_POSITIVE');
+    assert.ok(dosParsed.risk_score >= 75, `Expected DoS risk >= 75, got ${dosParsed.risk_score}`);
+
+    // Regression: verify Gemini Failover structured JSON payload also extracts level/agent/firedtimes & classifies TRUE_POSITIVE
+    const failoverRes = await fetch(`http://127.0.0.1:${server.port}/api/internal/l2-fallback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{
+          parts: [{
+            text: JSON.stringify({
+              alert_metadata: { host: { agent_name: 'ubuntu-edge-gw01-failover' } },
+              primary_evidence: { rule_level: 13, rule_desc: 'DoS GoldenEye HTTP flood' },
+              security_telemetry: {
+                alert_details: { fired_times: 4812 },
+                network: { src_ip: '18.219.211.138' },
+                threat_intel_summary: { verdict: 'clean', score: 0 }
+              }
+            })
+          }]
+        }]
+      })
+    });
+    assert.equal(failoverRes.status, 200);
+    const failoverParsed = JSON.parse((await failoverRes.json()).candidates[0].content.parts[0].text);
+    assert.equal(failoverParsed.alert_verdict, 'TRUE_POSITIVE');
+    assert.ok(failoverParsed.risk_score >= 75, `Expected failover DoS risk >= 75, got ${failoverParsed.risk_score}`);
+    assert.deepEqual(failoverParsed.affected_assets, ['ubuntu-edge-gw01-failover']);
+
+    // Regression: verify dos-goldeneye.json private IP 10.10.1.5 never leaks into extracted domains for OTX
+    const dosPayload = JSON.parse(fs.readFileSync(path.join(ROOT, 'mock-alerts', 'dos-goldeneye.json'), 'utf8'));
+    const wfJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'n8n_Workflow_+_Results', 'soc-enterprise-soar.json'), 'utf8'));
+    const exec = new N8nWorkflowExecutor(wfJson, { env: { USE_MOCK_SERVICES: 'true' } });
+    const enrichNode = exec.nodesByName.get('Enrich Alert');
+    const iocNode = exec.nodesByName.get('C — Extract IOCs');
+    const enriched = await exec._executeCodeNode(enrichNode, [{ json: { body: dosPayload, headers: {}, params: {}, query: {} } }], new Map(), 'reg-dos');
+    const iocOut = await exec._executeCodeNode(iocNode, enriched, new Map(), 'reg-dos');
+    const extracted = iocOut[0].json._e.iocs;
+    assert.ok(extracted.ips.includes('18.219.211.138'));
+    assert.equal(extracted.domains.length, 0, `Expected no leaked IP in domains, got: ${JSON.stringify(extracted.domains)}`);
+
     // Verify SQLite incident desk persistence
     const key = server.store.nextSequenceKey('INC', 1000);
     assert.equal(key, 'INC-1001');

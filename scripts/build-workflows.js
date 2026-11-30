@@ -351,6 +351,17 @@ const ipRx = /\\b(?:(?:25[0-5]|2[0-4]\\d|[01]?\\d\\d?)\\.){3}(?:25[0-5]|2[0-4]\\
 const domRx = /(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+(?:com|net|org|io|gov|edu|co|ru|cn|xyz|top|club|online|site|tech|cloud|app|dev|ai|me|cc|biz|info|tk|ml|pw)/g;
 const ips = new Set(), domains = new Set(), urls = new Set(), hashes = new Set();
 
+const isPublicDomain = (d) => {
+  if (!d || typeof d !== 'string') return false;
+  const host = d.toLowerCase().replace(/[.,;)]+$/, '');
+  if (!host.includes('.')) return false;
+  if (/^\\d{1,3}(?:\\.\\d{1,3}){3}$/.test(host)) return false;
+  if (isPriv(host) || host === 'localhost' || host.endsWith('.local')) return false;
+  if (trusted.some(t => host === t || host.endsWith('.' + t))) return false;
+  const tld = host.split('.').pop();
+  return /^[a-z]{2,15}$/.test(tld);
+};
+
 const addPublicUrl = (rawUrl) => {
   if (!rawUrl || typeof rawUrl !== 'string') return;
   const cleaned = rawUrl.replace(/[.,;)]+$/, '');
@@ -365,8 +376,8 @@ const addPublicUrl = (rawUrl) => {
 if (_e._seeds?.src_ip && !isPriv(_e._seeds.src_ip)) ips.add(_e._seeds.src_ip);
 (aStr.match(ipRx) || []).forEach(ip => { if (!isPriv(ip)) ips.add(ip); });
 
-if (_e._seeds?.domain) domains.add(_e._seeds.domain.toLowerCase());
-(aStr.match(domRx) || []).forEach(d => domains.add(d.toLowerCase()));
+if (isPublicDomain(_e._seeds?.domain)) domains.add(_e._seeds.domain.toLowerCase());
+(aStr.match(domRx) || []).forEach(d => { if (isPublicDomain(d)) domains.add(d.toLowerCase()); });
 
 addPublicUrl(_e._seeds?.url);
 ((_e.alert?.full_log || '').match(/https?:\\/\\/[^\\s'"<>\\]\\[)]+/g) || []).forEach(addPublicUrl);

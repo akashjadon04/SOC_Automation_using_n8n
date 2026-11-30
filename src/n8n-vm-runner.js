@@ -5,7 +5,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  * Executes exported n8n workflow JSONs directly in Node.js:
  *  - Compiles Code v2 nodes in isolated VM sandboxes & evaluates {{ ... }} exprs
- *  - Zero-key live mode hits real public endpoints (Shodan InternetDB, GreyNoise,
+ *  - Zero-key live mode hits real public endpoints (Shodan InternetDB, StopForumSpam,
  *    AlienVault OTX, CIRCL Hashlookup, IP-API, ntfy.sh), HTTP Local L2 AI, & ACID SQLite
  *  - Automatically upgrades any node to Enterprise SaaS APIs when keys exist in .env
  *  - Never fakes errors: surfaces real HTTP status codes, URLs & DLQ captures
@@ -184,6 +184,30 @@ class N8nWorkflowExecutor {
       };
     }
 
+    if (kind === 'stopforumspam') {
+      const ipObj = parsed.ip || {};
+      const appears = Number(ipObj.appears || 0);
+      const conf = Number(ipObj.confidence || 0);
+      const freq = Number(ipObj.frequency || 0);
+      const mal = appears > 0 && conf >= 50 ? 12 : (appears > 0 ? 4 : 0);
+      const sus = appears > 0 && conf < 50 ? 3 : 0;
+      const harm = appears === 0 ? 10 : 0;
+      return {
+        data: {
+          id: iocTarget,
+          attributes: {
+            last_analysis_stats: { malicious: mal, suspicious: sus, harmless: harm, undetected: 0 },
+            country: ipObj.country ? String(ipObj.country).toUpperCase() : null,
+            asn: ipObj.asn || null,
+            as_owner: ipObj.asn ? `ASN ${ipObj.asn} (${(ipObj.country || 'UNKNOWN').toUpperCase()})` : 'StopForumSpam Feed',
+            reputation: mal > 0 ? -Math.round(conf || 50) : 5,
+            stopforumspam: { appears, frequency: freq, confidence: conf, country: ipObj.country || null, asn: ipObj.asn || null }
+          }
+        },
+        stopForumSpamRaw: parsed
+      };
+    }
+
     if (kind === 'greynoise') {
       if (httpStatus === 404) {
         return {
@@ -281,7 +305,7 @@ class N8nWorkflowExecutor {
       const params = node.parameters || {};
       let url = String(this._evalExpression(params.url, ctx) || '');
       let method = (params.method || 'GET').toUpperCase();
-      const timeout = params.options?.timeout || 10000;
+      const timeout = Math.max(params.options?.timeout || 10000, node.name.startsWith('C — TI ') ? 12000 : 10000);
 
       // 1. Check no-IOC skip before calling TI feeds
       const skipReason = this._checkNoIocSkip(node, iocs);
@@ -328,9 +352,9 @@ class N8nWorkflowExecutor {
           headers['x-apikey'] = this.env.VIRUSTOTAL_API_KEY || 'mock-vt-key';
         } else if (keyless && node.name === 'C — TI VT IP') {
           const ip = iocs?.ips?.[0];
-          url = `https://api.greynoise.io/v3/community/${encodeURIComponent(ip)}`;
-          stepMeta.platform = 'GreyNoise Community (Keyless Live)';
-          keylessNormalizer = 'greynoise';
+          url = `https://api.stopforumspam.org/api?ip=${encodeURIComponent(ip)}&json`;
+          stepMeta.platform = 'StopForumSpam API (Keyless Live)';
+          keylessNormalizer = 'stopforumspam';
           keylessTarget = ip;
         } else if (keyless && node.name === 'C — TI VT Hash') {
           const h = iocs?.hashes?.[0];
@@ -521,6 +545,25 @@ class N8nWorkflowExecutor {
         }
       }
 
+      const canUseTiCache = !isMock && this.env.DISABLE_TI_CACHE !== 'true' && node.name.startsWith('C — TI ') && method === 'GET';
+      const tiCacheKey = `${node.name}:${Boolean(keyless)}:${url}`;
+      if (canUseTiCache && this.sharedGlobal._tiCache instanceof Map) {
+        const cached = this.sharedGlobal._tiCache.get(tiCacheKey);
+        if (cached && Date.now() - cached.ts < 45000) {
+          stepMeta = {
+            ...stepMeta,
+            httpStatus: cached.httpStatus,
+            statusOverride: 'ok',
+            error: null,
+            summary: cached.httpStatus === 404
+              ? 'HTTP 404 — Checked Live (No Threat Listed • Cached)'
+              : `HTTP ${cached.httpStatus} OK (45s Live Cache)`
+          };
+          results.push({ json: JSON.parse(JSON.stringify(cached.itemJson)) });
+          continue;
+        }
+      }
+
       try {
         const resp = await fetch(url, {
           method,
@@ -532,9 +575,13 @@ class N8nWorkflowExecutor {
         let parsed;
         try { parsed = JSON.parse(text); } catch { parsed = { body: text }; }
 
-        // Keyless public TI feeds (Shodan InternetDB, GreyNoise Community, CIRCL) return 404 when no threats/records are indexed
+        // Keyless public TI feeds (Shodan InternetDB, StopForumSpam, CIRCL) return 404 when no threats/records are indexed
         if (keylessNormalizer && resp.status === 404) {
           const norm = this._normalizeKeylessTiResponse(keylessNormalizer, parsed, 404, keylessTarget);
+          if (canUseTiCache) {
+            if (!(this.sharedGlobal._tiCache instanceof Map)) this.sharedGlobal._tiCache = new Map();
+            this.sharedGlobal._tiCache.set(tiCacheKey, { ts: Date.now(), httpStatus: 404, itemJson: norm });
+          }
           stepMeta = {
             ...stepMeta,
             httpStatus: 404,
@@ -580,6 +627,12 @@ class N8nWorkflowExecutor {
           const outObj = keylessNormalizer
             ? this._normalizeKeylessTiResponse(keylessNormalizer, parsed, resp.status, keylessTarget)
             : parsed;
+          const itemJson = Array.isArray(outObj) ? (outObj[0] || {}) : outObj;
+
+          if (canUseTiCache) {
+            if (!(this.sharedGlobal._tiCache instanceof Map)) this.sharedGlobal._tiCache = new Map();
+            this.sharedGlobal._tiCache.set(tiCacheKey, { ts: Date.now(), httpStatus: resp.status, itemJson });
+          }
 
           stepMeta = {
             ...stepMeta,
@@ -591,12 +644,7 @@ class N8nWorkflowExecutor {
               : parsed?.topic ? `Delivered to ntfy.sh/${parsed.topic} (HTTP ${resp.status})`
               : `HTTP ${resp.status} OK`
           };
-          if (Array.isArray(outObj)) {
-            if (outObj.length === 0) results.push({ json: {} });
-            else results.push({ json: outObj[0] });
-          } else {
-            results.push({ json: outObj });
-          }
+          results.push({ json: itemJson });
         }
       } catch (err) {
         const netMsg = err.cause?.code ? `${err.cause.code}: ${err.message}` : err.message;
