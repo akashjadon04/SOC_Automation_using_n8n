@@ -295,6 +295,42 @@ class N8nWorkflowExecutor {
         ipApiRaw: parsed
       };
     }
+
+    if (kind === 'ipquery_hybrid') {
+      const risk = parsed.risk || {};
+      const suspicious = Boolean(risk.is_tor || risk.is_proxy || risk.is_vpn || risk.is_datacenter);
+      const tags = [
+        parsed.location?.country_code,
+        risk.is_tor ? 'tor-exit' : null,
+        (risk.is_proxy || risk.is_vpn) ? 'proxy-vpn-tor' : null,
+        risk.is_datacenter ? 'hosting-asn' : null
+      ].filter(Boolean);
+      return {
+        sha256: iocTarget,
+        verdict: risk.is_tor ? 'malicious' : (suspicious ? 'suspicious' : 'whitelisted'),
+        threat_score: Math.max(Number(risk.risk_score || 0), suspicious ? 62 : 10),
+        type: 'IPQuery Network/Proxy Intel',
+        tags,
+        whitelisted: !suspicious,
+        last_file_name: `${parsed.isp?.org || parsed.isp?.isp || iocTarget} (${parsed.location?.country || 'Unknown'})`,
+        ipqueryRaw: parsed
+      };
+    }
+
+    if (kind === 'ipwhois_hybrid') {
+      const org = parsed.connection?.org || parsed.connection?.isp || iocTarget;
+      const isCloud = /amazon|aws|digitalocean|linode|vultr|hetzner|ovh|google|microsoft|azure/i.test(org);
+      return {
+        sha256: iocTarget,
+        verdict: isCloud ? 'suspicious' : 'whitelisted',
+        threat_score: isCloud ? 55 : 10,
+        type: 'IPWhois Network/ASN Intel',
+        tags: [parsed.country_code, isCloud ? 'hosting-asn' : null].filter(Boolean),
+        whitelisted: !isCloud,
+        last_file_name: `${org} (${parsed.country || 'Unknown'})`,
+        ipwhoisRaw: parsed
+      };
+    }
     return parsed;
   }
 
@@ -395,9 +431,9 @@ class N8nWorkflowExecutor {
         } else if (keyless) {
           if (iocs?.ips?.[0]) {
             const ip = iocs.ips[0];
-            url = `http://ip-api.com/json/${encodeURIComponent(ip)}?fields=status,country,countryCode,isp,org,as,proxy,hosting,query`;
-            stepMeta.platform = 'IP-API Network/Proxy Intel (Keyless Live)';
-            keylessNormalizer = 'ipapi';
+            url = `https://api.ipquery.io/${encodeURIComponent(ip)}`;
+            stepMeta.platform = 'IPQuery Network/Proxy Intel (Keyless Live)';
+            keylessNormalizer = 'ipquery_hybrid';
             keylessTarget = iocs?.hashes?.[0] || ip;
           } else if (iocs?.hashes?.[0]) {
             const h = iocs.hashes[0];
@@ -565,11 +601,15 @@ class N8nWorkflowExecutor {
         }
       }
 
+      const isKeylessPublicHttp = !isMock && keyless && (
+        (node.name.startsWith('C — TI ') && method === 'GET') ||
+        (node.credentials?.slackApi && String(url).includes('ntfy.sh'))
+      );
       const canUseTiCache = !isMock && this.env.DISABLE_TI_CACHE !== 'true' && node.name.startsWith('C — TI ') && method === 'GET';
       const tiCacheKey = `${node.name}:${Boolean(keyless)}:${url}`;
       if (canUseTiCache && this.sharedGlobal._tiCache instanceof Map) {
         const cached = this.sharedGlobal._tiCache.get(tiCacheKey);
-        if (cached && Date.now() - cached.ts < 45000) {
+        if (cached && Date.now() - cached.ts < 300000) {
           stepMeta = {
             ...stepMeta,
             httpStatus: cached.httpStatus,
@@ -577,7 +617,7 @@ class N8nWorkflowExecutor {
             error: null,
             summary: cached.httpStatus === 404
               ? 'HTTP 404 — Checked Live (No Threat Listed • Cached)'
-              : `HTTP ${cached.httpStatus} OK (45s Live Cache)`
+              : `HTTP ${cached.httpStatus} OK (Live Session Cache)`
           };
           results.push({ json: JSON.parse(JSON.stringify(cached.itemJson)) });
           continue;
@@ -585,30 +625,52 @@ class N8nWorkflowExecutor {
       }
 
       try {
-        let resp;
-        try {
-          resp = await fetch(url, {
-            method,
-            headers,
-            body: ['POST', 'PUT', 'PATCH'].includes(method) ? bodyStr : undefined,
-            signal: AbortSignal.timeout(timeout)
-          });
-        } catch (firstErr) {
-          if (!canUseTiCache) throw firstErr;
-          await new Promise(r => setTimeout(r, 250));
+        let resp = null;
+        const maxTries = isKeylessPublicHttp ? 3 : 1;
+        let lastNetErr = null;
+        for (let attempt = 1; attempt <= maxTries; attempt++) {
+          const reqHeaders = attempt > 1 ? { Connection: 'close', ...headers } : headers;
           try {
-            resp = await fetch(url, {
+            const candidate = await fetch(url, {
               method,
-              headers,
+              headers: reqHeaders,
               body: ['POST', 'PUT', 'PATCH'].includes(method) ? bodyStr : undefined,
               signal: AbortSignal.timeout(timeout)
             });
-          } catch (retryErr) {
-            if (keylessNormalizer !== 'shodan' || !keylessTarget) throw retryErr;
+            if (isKeylessPublicHttp && [502, 503, 504].includes(candidate.status) && attempt < maxTries) {
+              await new Promise(r => setTimeout(r, 350 * attempt));
+              continue;
+            }
+            resp = candidate;
+            break;
+          } catch (err) {
+            lastNetErr = err;
+            if (attempt < maxTries) await new Promise(r => setTimeout(r, 350 * attempt));
+          }
+        }
+        if (!resp) {
+          if (keylessNormalizer === 'shodan' && keylessTarget) {
             const fbUrl = `https://api.ipquery.io/${encodeURIComponent(keylessTarget)}`;
-            resp = await fetch(fbUrl, { method: 'GET', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(timeout) });
+            resp = await fetch(fbUrl, { method: 'GET', headers: { Accept: 'application/json', Connection: 'close' }, signal: AbortSignal.timeout(timeout) });
             keylessNormalizer = 'ipquery';
             stepMeta.platform = 'IPQuery Live TI Fallback (Keyless)';
+            stepMeta.targetUrl = sanitizeUrl(fbUrl);
+          } else if (keylessNormalizer === 'ipquery_hybrid' && iocs?.ips?.[0]) {
+            const fbUrl = `https://ipwho.is/${encodeURIComponent(iocs.ips[0])}`;
+            resp = await fetch(fbUrl, { method: 'GET', headers: { Accept: 'application/json', Connection: 'close' }, signal: AbortSignal.timeout(timeout) });
+            keylessNormalizer = 'ipwhois_hybrid';
+            stepMeta.platform = 'IPWhois Geo/Proxy Fallback (Keyless)';
+            stepMeta.targetUrl = sanitizeUrl(fbUrl);
+          } else {
+            throw lastNetErr;
+          }
+        } else if (isKeylessPublicHttp && [502, 503, 504].includes(resp.status) && keylessNormalizer === 'ipquery_hybrid' && iocs?.ips?.[0]) {
+          const fbUrl = `https://ipwho.is/${encodeURIComponent(iocs.ips[0])}`;
+          const fbResp = await fetch(fbUrl, { method: 'GET', headers: { Accept: 'application/json', Connection: 'close' }, signal: AbortSignal.timeout(timeout) });
+          if (fbResp.ok) {
+            resp = fbResp;
+            keylessNormalizer = 'ipwhois_hybrid';
+            stepMeta.platform = 'IPWhois Geo/Proxy Fallback (Keyless)';
             stepMeta.targetUrl = sanitizeUrl(fbUrl);
           }
         }
@@ -688,7 +750,10 @@ class N8nWorkflowExecutor {
           results.push({ json: itemJson });
         }
       } catch (err) {
-        const netMsg = err.cause?.code ? `${err.cause.code}: ${err.message}` : err.message;
+        const errCode = err.cause?.code || err.name || 'NET_ERR';
+        const netMsg = errCode === 'SELF_SIGNED_CERT_IN_CHAIN'
+          ? 'SELF_SIGNED_CERT_IN_CHAIN: Network SSL inspection firewall intercepted TLS after retries'
+          : (err.cause?.code ? `${err.cause.code}: ${err.message}` : err.message);
         stepMeta = { ...stepMeta, httpStatus: null, statusOverride: 'error', error: netMsg, summary: `NET ERROR: ${netMsg.slice(0, 96)}` };
         if (node.onError === 'continueRegularOutput') {
           results.push({

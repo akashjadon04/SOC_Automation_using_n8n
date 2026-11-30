@@ -230,14 +230,14 @@ function getPlatformDefinitions(env = {}) {
     },
     {
       id: 'hybrid_analysis',
-      name: hasHyb ? 'Hybrid Analysis Sandbox v2' : (keylessOk ? 'IP-API Network/Proxy Intel (Keyless Live)' : 'Hybrid Analysis Sandbox v2'),
-      modeLabel: hasHyb ? 'Enterprise Key' : (keylessOk ? 'Keyless Live API' : 'Key Required'),
+      name: hasHyb ? 'Hybrid Analysis Sandbox v2' : (keylessOk ? 'IPQuery / IPWhois Geo & Proxy Intel (Keyless Live)' : 'Hybrid Analysis Sandbox v2'),
+      modeLabel: hasHyb ? 'Enterprise Key' : (keylessOk ? 'Keyless Live HTTPS' : 'Key Required'),
       category: 'Threat Intelligence (Geo/Proxy)',
       nodes: ['C — TI Hybrid Analysis'],
-      endpoint: hasHyb ? 'https://www.hybrid-analysis.com/api/v2/overview/{sha256}' : (keylessOk ? 'http://ip-api.com/json/{ip}' : 'https://www.hybrid-analysis.com/api/v2/overview/{sha256}'),
+      endpoint: hasHyb ? 'https://www.hybrid-analysis.com/api/v2/overview/{sha256}' : (keylessOk ? 'https://api.ipquery.io/{ip}' : 'https://www.hybrid-analysis.com/api/v2/overview/{sha256}'),
       envKeys: ['HYBRID_ANALYSIS_API_KEY'],
       configured: hasHyb || keylessOk,
-      masked: hasHyb ? maskSecret(env.HYBRID_ANALYSIS_API_KEY) : (keylessOk ? 'Public Keyless API' : null)
+      masked: hasHyb ? maskSecret(env.HYBRID_ANALYSIS_API_KEY) : (keylessOk ? 'Public Keyless HTTPS' : null)
     },
     {
       id: 'groq',
@@ -337,8 +337,18 @@ function getPlatformDefinitions(env = {}) {
 }
 
 function extractPlatformError(parsed, status, rawText) {
+  const cleanSnippet = (val) => {
+    const raw = String(val || '').trim();
+    if (!raw) return null;
+    if (/<!doctype|<html/i.test(raw)) {
+      const titleMatch = raw.match(/<title[^>]*>([^<]+)<\/title>/i);
+      const title = titleMatch ? titleMatch[1].trim() : '';
+      return `HTTP ${status || ''} Gateway HTML error${title ? ': ' + title : ' (blocked by network/proxy firewall)'}`.trim();
+    }
+    return raw.slice(0, 180);
+  };
   if (!parsed || typeof parsed !== 'object') {
-    return (rawText && String(rawText).trim().slice(0, 200)) || (status >= 400 ? `HTTP ${status}` : null);
+    return cleanSnippet(rawText) || (status >= 400 ? `HTTP ${status}` : null);
   }
   return (
     parsed.error?.message ||
@@ -348,7 +358,7 @@ function extractPlatformError(parsed, status, rawText) {
     (typeof parsed.error === 'string' ? parsed.error : null) ||
     parsed.detail ||
     parsed.message ||
-    (typeof parsed.body === 'string' && parsed.body.trim() ? parsed.body.slice(0, 180) : null) ||
+    cleanSnippet(parsed.body) ||
     (status >= 400 ? `HTTP ${status}` : null)
   );
 }
@@ -475,13 +485,14 @@ async function appendDeadLetterGoogleSheets(env, rowValues, sheetName = 'DLQ_Fai
 
 async function probeHttp(url, options = {}) {
   const t0 = Date.now();
-  const maxAttempts = options.retryOnNetError === false ? 1 : 2;
+  const maxAttempts = options.retryOnNetError === false ? 1 : 3;
   let lastErr = null;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
+      const reqHeaders = attempt > 1 ? { Connection: 'close', ...(options.headers || {}) } : (options.headers || {});
       const resp = await fetch(url, {
         method: options.method || 'GET',
-        headers: options.headers || {},
+        headers: reqHeaders,
         body: options.body,
         signal: AbortSignal.timeout(options.timeoutMs || 8500)
       });
@@ -496,6 +507,10 @@ async function probeHttp(url, options = {}) {
       } else if (!ok) {
         err = extractPlatformError(parsed, resp.status, text);
       }
+      if ([502, 503, 504].includes(resp.status) && attempt < maxAttempts && options.retryOnNetError !== false) {
+        await new Promise(r => setTimeout(r, 300 * attempt));
+        continue;
+      }
       return {
         status: ok ? 'ok' : (resp.status === 401 || resp.status === 403 ? 'auth_error' : resp.status === 429 ? 'rate_limited' : 'error'),
         httpStatus: resp.status,
@@ -505,14 +520,17 @@ async function probeHttp(url, options = {}) {
       };
     } catch (err) {
       lastErr = err;
-      if (attempt < maxAttempts) await new Promise(r => setTimeout(r, 250));
+      if (attempt < maxAttempts) await new Promise(r => setTimeout(r, 300 * attempt));
     }
   }
+  const errCode = lastErr.cause?.code || lastErr.name || 'NET_ERR';
   return {
     status: 'error',
     httpStatus: null,
     durationMs: Date.now() - t0,
-    error: `${lastErr.cause?.code || lastErr.name || 'NET_ERR'}: ${lastErr.message}`,
+    error: errCode === 'SELF_SIGNED_CERT_IN_CHAIN'
+      ? `SELF_SIGNED_CERT_IN_CHAIN: Network SSL inspection firewall intercepted TLS after ${maxAttempts} attempts`
+      : `${errCode}: ${lastErr.message}`,
     targetUrl: sanitizeUrl(url)
   };
 }
@@ -596,7 +614,10 @@ async function probeAllPlatforms(env = {}) {
         return { ...base, ...r };
       }
       if (keylessOk) {
-        const r = await probeHttp('http://ip-api.com/json/185.220.101.42?fields=status,country,isp,proxy,hosting,query');
+        let r = await probeHttp('https://api.ipquery.io/185.220.101.42');
+        if (r.status === 'error') {
+          r = await probeHttp('https://ipwho.is/185.220.101.42');
+        }
         return { ...base, ...r };
       }
       return { ...base, ...(await probeHttp('https://www.hybrid-analysis.com/api/v2/key/current', { headers: { 'User-Agent': 'Falcon Sandbox' } })) };

@@ -465,6 +465,19 @@ test('Zero-Key Live Mode & Local L2 HTTP Engine: Configures all 13 endpoints wit
     assert.equal(ipq.data.isTor, true);
     assert.equal(ipq.data.countryCode, 'DE');
 
+    // Regression: verify HTTPS IPQuery Hybrid & HTML gateway error sanitization
+    const hybQ = exec._normalizeKeylessTiResponse('ipquery_hybrid', {
+      ip: '185.220.101.42',
+      isp: { org: 'Tor Exit' },
+      location: { country: 'Germany', country_code: 'DE' },
+      risk: { is_tor: true, is_vpn: false, is_proxy: false, is_datacenter: true, risk_score: 100 }
+    }, 200, 'hash123');
+    assert.equal(hybQ.sha256, 'hash123');
+    assert.equal(hybQ.verdict, 'malicious');
+    const { extractPlatformError } = require('../src/platform-registry');
+    const cleanHtmlErr = extractPlatformError({ body: '<!doctype html><html><head><title>Proxy Block</title></head><body>Protected by Sophos</body></html>' }, 502, '');
+    assert.ok(cleanHtmlErr.includes('HTTP 502 Gateway HTML error') && !cleanHtmlErr.includes('<!doctype'), cleanHtmlErr);
+
     // Verify SQLite incident desk persistence
     const key = server.store.nextSequenceKey('INC', 1000);
     assert.equal(key, 'INC-1001');

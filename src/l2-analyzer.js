@@ -5,7 +5,7 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  * Real HTTP endpoint engine used seamlessly when zero external LLM API keys are set.
  * Scores genuine behavioral/Sysmon/network signals + live TI responses (Shodan,
- * StopForumSpam, OTX, CIRCL, IP-API) cleanly without pretending to be a cloud LLM.
+ * StopForumSpam, OTX, CIRCL, IPQuery) cleanly without pretending to be a cloud LLM.
  */
 
 function evaluateL2Telemetry(promptText = '', mode = 'primary') {
@@ -189,7 +189,7 @@ function evaluateL2Telemetry(promptText = '', mode = 'primary') {
     detection_improvements: [`Monitor rule & attacker indicator ${srcIp || ''} across perimeter sensors`],
     threat_actor_profile: isLsass ? 'Credential harvesting / Tor-assisted C2 operator' : null,
     zero_day_indicators: [],
-    analyst_notes: `Evaluated deterministically by Akash Local L2 Behavioral Engine (${mode}) combining live Shodan/StopForumSpam/OTX/CIRCL/IP-API feeds.`
+    analyst_notes: `Evaluated deterministically by Akash Local L2 Behavioral Engine (${mode}) combining live Shodan/StopForumSpam/OTX/CIRCL/IPQuery feeds.`
   };
 }
 

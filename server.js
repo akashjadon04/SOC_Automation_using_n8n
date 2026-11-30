@@ -370,7 +370,12 @@ class EnterpriseSOARServer {
             const rawBody = Buffer.concat(chunks).toString('utf8');
             const url = new URL(req.url, `http://127.0.0.1:${this.port}`);
             const sendJson = (code, obj) => {
-              res.writeHead(code, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+              res.writeHead(code, {
+                'Content-Type': 'application/json',
+                'Access-Control-Allow-Origin': '*',
+                'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+                'Pragma': 'no-cache'
+              });
               res.end(JSON.stringify(obj));
             };
 
@@ -560,7 +565,12 @@ class EnterpriseSOARServer {
             }
 
             if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
-              res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+              res.writeHead(200, {
+                'Content-Type': 'text/html; charset=utf-8',
+                'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+                'Pragma': 'no-cache',
+                'Expires': '0'
+              });
               return res.end(DASHBOARD_HTML);
             }
 
@@ -1098,7 +1108,7 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
       <span style="font-size: 1.4rem;">🛡️</span>
       <div>
         <div style="font-weight: 800; font-size: 0.98rem;">AKASH SOC SENTINEL</div>
-        <div style="font-size: 0.69rem; color: var(--muted);">Live Keyless TI (Shodan • StopForumSpam • OTX • CIRCL • IP-API) • ntfy.sh • ACID Incident DB • DLQ</div>
+        <div style="font-size: 0.69rem; color: var(--muted);">Live Keyless TI (Shodan • StopForumSpam • OTX • CIRCL • IPQuery) • ntfy.sh • ACID Incident DB • DLQ</div>
       </div>
       <span class="pill" id="livePill">LIVE</span>
       <span class="pill" id="platPill" style="cursor:pointer;" onclick="showTab('platforms', document.getElementById('tabBtnPlatforms'))">🔌 Checking Sites...</span>
@@ -1118,7 +1128,7 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
   <div class="guide-banner">
     <div>
       <div style="font-size:0.84rem;font-weight:800;color:#fff;margin-bottom:0.18rem;">100% Live Without Keys — Click Any Scenario Below</div>
-      <div style="font-size:0.74rem;color:#cbd5e1;line-height:1.4;">Works live out-of-the-box using real keyless security feeds (<b>Shodan InternetDB</b>, <b>StopForumSpam</b>, <b>AlienVault OTX</b>, <b>CIRCL Hashlookup</b>, <b>IP-API</b>), real <b>ntfy.sh</b> push alerts, Local L2 Behavioral triage, and ACID SQLite tickets/DLQ. Optionally upgrade any node with paid keys in <b>🔌 Connections</b>.</div>
+      <div style="font-size:0.74rem;color:#cbd5e1;line-height:1.4;">Works live out-of-the-box using real keyless security feeds (<b>Shodan InternetDB</b>, <b>StopForumSpam</b>, <b>AlienVault OTX</b>, <b>CIRCL Hashlookup</b>, <b>IPQuery</b>), real <b>ntfy.sh</b> push alerts, Local L2 Behavioral triage, and ACID SQLite tickets/DLQ. Optionally upgrade any node with paid keys in <b>🔌 Connections</b>.</div>
     </div>
     <button class="hdr-btn" style="background:#2563eb;border-color:#3b82f6;color:white;" onclick="triggerDemo('lsass', this)">⚡ Run Live Attack Demo</button>
   </div>
@@ -1252,7 +1262,7 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
       { id: 'C — TI VT IP', altNode: 'C — Label VT IP', label: 'StopForumSpam / VT IP', sub: 'api.stopforumspam.org', icon: '🦠', x: 204, y: 102 },
       { id: 'C — TI OTX', altNode: 'C — Label OTX', label: 'AlienVault OTX', sub: 'otx.alienvault.com', icon: '👽', x: 388, y: 102 },
       { id: 'C — TI VT Hash', altNode: 'C — Label VT Hash', label: 'CIRCL / VT Hash', sub: 'hashlookup.circl.lu', icon: '🔐', x: 572, y: 102 },
-      { id: 'C — TI Hybrid Analysis', altNode: 'C — Label Hybrid', label: 'IP-API / Hybrid', sub: 'ip-api.com', icon: '🧪', x: 756, y: 102 },
+      { id: 'C — TI Hybrid Analysis', altNode: 'C — Label Hybrid', label: 'IPQuery / Hybrid', sub: 'api.ipquery.io', icon: '🧪', x: 756, y: 102 },
 
       { id: 'C — Aggregate TI', altNode: 'C — Merge TI Results', label: 'Correlate TI', sub: '5x Risk Aggregator', icon: '⚖️', x: 20, y: 198 },
       { id: 'Split In Batches (AI Throttle)', altNode: 'Wait (Rate Limit Guard)', label: 'Rate Guard', sub: 'Batch Throttle', icon: '⏱️', x: 204, y: 198 },
@@ -1546,7 +1556,7 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
       var pane = document.getElementById('simpleOutcomePane');
       var target = data.executions.find(function(e) { return e.executionId === selectedExecId; }) || data.executions[0];
       if (!target) {
-        pane.innerHTML = '<div class="story-card"><div style="font-weight:700;font-size:0.9rem;">Ready — Live Keyless Security Pipeline</div><p style="font-size:0.79rem;color:var(--muted);margin-top:0.25rem;">Click <b>LSASS Credential Theft</b> on the left to query Shodan, StopForumSpam, AlienVault OTX, CIRCL Hashlookup &amp; IP-API live, score the attack, send a real <b>ntfy.sh</b> push notification, and open an ACID incident ticket.</p></div>';
+        pane.innerHTML = '<div class="story-card"><div style="font-weight:700;font-size:0.9rem;">Ready — Live Keyless Security Pipeline</div><p style="font-size:0.79rem;color:var(--muted);margin-top:0.25rem;">Click <b>LSASS Credential Theft</b> on the left to query Shodan, StopForumSpam, AlienVault OTX, CIRCL Hashlookup &amp; IPQuery live, score the attack, send a real <b>ntfy.sh</b> push notification, and open an ACID incident ticket.</p></div>';
         return;
       }
 
@@ -1923,7 +1933,7 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
           '<div class="metric"><div class="val">' + esc(ti.AbuseIPDB || 0) + '</div><div class="lbl">Shodan / AbuseIPDB</div></div>' +
           '<div class="metric"><div class="val">' + esc((ti.VT_IP || 0) + (ti.VT_Hash || 0)) + '</div><div class="lbl">StopForumSpam / CIRCL / VT</div></div>' +
           '<div class="metric"><div class="val">' + esc(ti.OTX || 0) + '</div><div class="lbl">AlienVault OTX</div></div>' +
-          '<div class="metric"><div class="val">' + esc(ti.HybridAnalysis || 0) + '</div><div class="lbl">IP-API / Hybrid</div></div>' +
+          '<div class="metric"><div class="val">' + esc(ti.HybridAnalysis || 0) + '</div><div class="lbl">IPQuery / Hybrid</div></div>' +
         '</div>' +
         '<div class="verdict-box"><b>Triage Engine Executions:</b> Primary: <b>' + esc(ai.groq || 0) + '</b> • Failover: <b>' + esc(ai.gemini || 0) + '</b></div>';
     }
