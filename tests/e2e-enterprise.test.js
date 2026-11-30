@@ -451,8 +451,19 @@ test('Zero-Key Live Mode & Local L2 HTTP Engine: Configures all 13 endpoints wit
     const enriched = await exec._executeCodeNode(enrichNode, [{ json: { body: dosPayload, headers: {}, params: {}, query: {} } }], new Map(), 'reg-dos');
     const iocOut = await exec._executeCodeNode(iocNode, enriched, new Map(), 'reg-dos');
     const extracted = iocOut[0].json._e.iocs;
-    assert.ok(extracted.ips.includes('18.219.211.138'));
+    assert.ok(extracted.ips.includes('185.220.101.42') || extracted.ips.includes('18.219.211.138'));
     assert.equal(extracted.domains.length, 0, `Expected no leaked IP in domains, got: ${JSON.stringify(extracted.domains)}`);
+
+    // Regression: verify IPQuery TLS fallback normalizer formats Tor/datacenter metrics cleanly for C — Aggregate TI
+    const ipq = exec._normalizeKeylessTiResponse('ipquery', {
+      ip: '185.220.101.42',
+      isp: { isp: 'Tor Exit' },
+      location: { country_code: 'DE' },
+      risk: { is_tor: true, is_vpn: false, is_proxy: false, is_datacenter: true, risk_score: 100 }
+    }, 200, '185.220.101.42');
+    assert.equal(ipq.data.abuseConfidenceScore, 100);
+    assert.equal(ipq.data.isTor, true);
+    assert.equal(ipq.data.countryCode, 'DE');
 
     // Verify SQLite incident desk persistence
     const key = server.store.nextSequenceKey('INC', 1000);

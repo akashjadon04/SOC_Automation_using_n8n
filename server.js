@@ -443,10 +443,16 @@ class EnterpriseSOARServer {
               const slimExecs = this.executions.slice(0, 30).map((ex, idx) => {
                 if (idx === 0) return ex;
                 const keepSum = ex.outputs?.['C — SOC Alert Summarizer v6 (Enterprise)'];
+                const keepJira = ex.outputs?.['E — Create Jira Incident'];
+                const keepLin = ex.outputs?.['E — Create Linear Issue'];
+                const slimOuts = {};
+                if (keepSum) slimOuts['C — SOC Alert Summarizer v6 (Enterprise)'] = keepSum;
+                if (keepJira) slimOuts['E — Create Jira Incident'] = keepJira;
+                if (keepLin) slimOuts['E — Create Linear Issue'] = keepLin;
                 return {
                   ...ex,
                   _slimOutputs: true,
-                  outputs: keepSum ? { 'C — SOC Alert Summarizer v6 (Enterprise)': keepSum } : {}
+                  outputs: slimOuts
                 };
               });
               const env = this._buildEnv();
@@ -998,6 +1004,8 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
     .wf-wire.wire-warn { stroke: #f59e0b; stroke-width: 2.5; stroke-dasharray: 5 4; }
     .wf-wire.wire-fail { stroke: #ef4444; stroke-width: 2.5; stroke-dasharray: 5 4; }
     .wf-wire.wire-standby { stroke: rgba(56, 189, 248, 0.25); stroke-dasharray: 4 4; }
+    .wf-wire.wire-bypass { stroke: rgba(148, 163, 184, 0.25); stroke-dasharray: 4 4; }
+    .wf-wire.wire-verified { stroke: rgba(16, 185, 129, 0.48); stroke-dasharray: 4 3; }
     .wf-node {
       position: absolute;
       width: 162px;
@@ -1019,12 +1027,30 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
     .wf-node.st-warn { border-color: #f59e0b; background: rgba(48, 30, 6, 0.95); }
     .wf-node.st-fail { border-color: #ef4444; background: rgba(58, 12, 18, 0.95); }
     .wf-node.st-standby { border-color: rgba(56, 189, 248, 0.36); background: rgba(12, 26, 46, 0.9); }
+    .wf-node.st-bypass { border-color: rgba(148, 163, 184, 0.38); background: rgba(15, 23, 42, 0.85); }
+    .wf-node.st-verified { border-color: rgba(16, 185, 129, 0.58); background: rgba(6, 42, 32, 0.48); }
     .wf-title { font-size: 0.72rem; font-weight: 700; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .wf-host { font-family: 'JetBrains Mono', monospace; font-size: 0.59rem; color: #94a3b8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .wf-badge { font-family: 'JetBrains Mono', monospace; font-size: 0.58rem; font-weight: 700; color: #34d399; }
     .wf-node.st-warn .wf-badge { color: #fbbf24; }
     .wf-node.st-fail .wf-badge { color: #fca5a5; }
     .wf-node.st-standby .wf-badge { color: #7dd3fc; }
+    .wf-node.st-bypass .wf-badge { color: #94a3b8; }
+    .wf-node.st-verified .wf-badge { color: #6ee7b7; }
+    .cap-pills { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
+    .cap-pill {
+      background: rgba(16, 185, 129, 0.14);
+      color: #6ee7b7;
+      border: 1px solid rgba(16, 185, 129, 0.42);
+      border-radius: 999px;
+      padding: 0.22rem 0.6rem;
+      font-size: 0.68rem;
+      font-weight: 700;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .cap-pill:hover { background: rgba(16, 185, 129, 0.28); }
+    .cap-pill.active { background: #10b981; color: #022c22; border-color: #10b981; }
     .dlq-zone {
       position: absolute;
       left: 12px;
@@ -1212,6 +1238,7 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
     var fullExecCache = {};
     var lastStateFingerprint = '';
     var envFieldsLoaded = false;
+    var autoProbeRequested = false;
 
     // 940x600 clean orthogonal grid — 5 columns (x: 20, 204, 388, 572, 756), width 162, gap 22
     var GRAPH_NODES = [
@@ -1442,16 +1469,75 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
       }
     }
 
-    function classifyStep(st, nodeDef) {
-      if (!st) return { state: 'standby', badge: (nodeDef && (nodeDef.dlq || nodeDef.backup)) ? 'ARMED' : 'READY' };
+    async function selectExecutionById(execId) {
+      if (!execId) return;
+      selectedExecId = execId;
+      var sel = document.getElementById('execSelect');
+      if (sel) sel.value = execId;
+      await onSelectExecution();
+    }
+
+    function computeSessionProof(data) {
+      var proof = { backupOk: null, dlqOk: null, attackExec: null, benignExec: null, filterExec: null };
+      (data && data.executions || []).forEach(function(e) {
+        var sm = getStepMap(e);
+        if (!proof.backupOk && sm['AI Investigation Gemini 2.5 Fallback'] && sm['AI Investigation Gemini 2.5 Fallback'].status === 'ok') {
+          proof.backupOk = e.executionId;
+        }
+        if (!proof.dlqOk && !e.ok && e.dlqResult && e.dlqResult.ok) {
+          proof.dlqOk = e.executionId;
+        }
+        if (!proof.filterExec && sm['Alert Dedup Gate'] && sm['Alert Dedup Gate'].status === 'suppressed') {
+          proof.filterExec = e.executionId;
+        }
+        var sumOut = e.outputs && e.outputs['C — SOC Alert Summarizer v6 (Enterprise)'] && e.outputs['C — SOC Alert Summarizer v6 (Enterprise)'][0];
+        var verdict = sumOut && sumOut.AUDIT && sumOut.AUDIT.analysis && sumOut.AUDIT.analysis.verdict;
+        if (!proof.benignExec && e.ok && verdict === 'BENIGN') {
+          proof.benignExec = e.executionId;
+        }
+        if (!proof.attackExec && e.ok && verdict === 'TRUE_POSITIVE' && !(sm['AI Investigation Gemini 2.5 Fallback'] && sm['AI Investigation Gemini 2.5 Fallback'].status === 'ok')) {
+          proof.attackExec = e.executionId;
+        }
+      });
+      return proof;
+    }
+
+    function classifyStep(st, nodeDef, sessionProof) {
+      if (!st) {
+        if (nodeDef && nodeDef.backup && sessionProof && sessionProof.backupOk) {
+          return { state: 'verified', badge: '✓ TESTED OK • STANDBY' };
+        }
+        if (nodeDef && nodeDef.dlq && sessionProof && sessionProof.dlqOk) {
+          return { state: 'verified', badge: '✓ TESTED OK • STANDBY' };
+        }
+        return { state: 'standby', badge: (nodeDef && (nodeDef.dlq || nodeDef.backup)) ? 'ARMED' : 'READY' };
+      }
       var s = st.status;
+      var errTxt = String(st.error || '');
+      if (s === 'failed' && errTxt.indexOf('INTEGRITY_FAILURE_TEST') !== -1) {
+        return { state: 'warn', badge: 'DRILL -> SAFETY DLQ' };
+      }
+      if (s === 'error' && errTxt.indexOf('SIMULATED_OUTAGE') !== -1) {
+        return { state: 'warn', badge: 'DRILL 503 -> BACKUP' };
+      }
       if (s === 'failed' || s === 'error' || s === 'auth_error' || s === 'config_missing') {
         var b = s === 'config_missing' ? 'NO CONFIG' : s === 'auth_error' ? (st.httpStatus || 'AUTH ERR') : s === 'failed' ? 'CAUGHT' : ('ERR ' + (st.httpStatus || ''));
         return { state: 'fail', badge: String(b).trim() };
       }
-      if (s === 'suppressed' || s === 'rate_limited' || s === 'skipped' || (s === 'branch_true' && nodeDef && nodeDef.id === 'If (Main AI Failed)') || (nodeDef && nodeDef.backup && s === 'ok')) {
-        var wb = s === 'suppressed' ? 'FILTERED' : s === 'rate_limited' ? '429 LIMIT' : s === 'skipped' ? 'SKIPPED' : (st.durationMs + 'ms OK');
-        return { state: 'warn', badge: wb };
+      if (s === 'suppressed') {
+        return { state: 'bypass', badge: 'FILTERED NOISE' };
+      }
+      if (s === 'skipped') {
+        return { state: 'bypass', badge: 'N/A • BYPASSED' };
+      }
+      if (s === 'rate_limited') {
+        return { state: 'warn', badge: '429 LIMIT' };
+      }
+      if (s === 'branch_true' && nodeDef && nodeDef.id === 'If (Main AI Failed)') {
+        return { state: 'ok', badge: 'ROUTED -> BACKUP' };
+      }
+      if (nodeDef && nodeDef.backup && s === 'ok') {
+        return { state: 'ok', badge: st.durationMs + 'ms • BACKUP OK' };
       }
       return { state: 'ok', badge: st.httpStatus ? (st.durationMs + 'ms • ' + st.httpStatus) : (st.durationMs + 'ms • OK') };
     }
@@ -1520,7 +1606,7 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
       var escSkipped = stepMap['If (Escalate Ticket)'] && stepMap['If (Escalate Ticket)'].status === 'branch_false';
 
       var fmtOut = function(st, okText) {
-        if (!st) return '<span style="color:#fbbf24;">' + (escSkipped ? 'Skipped (Safe)' : 'Not Run') + '</span>';
+        if (!st) return '<span style="color:#94a3b8;">' + (escSkipped ? 'Bypassed (Safe Activity)' : 'Not Run') + '</span>';
         if (st.status === 'ok') return '<span style="color:#34d399;">✓ ' + esc(okText) + '</span>';
         return '<span style="color:#f87171;">✖ ' + esc(st.status + (st.httpStatus ? ' (' + st.httpStatus + ')' : '')) + '</span>';
       };
@@ -1534,7 +1620,7 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
         '<p style="font-size:0.77rem;color:#cbd5e1;line-height:1.45;">' + esc(audit.analysis.detail) + '</p>' +
         '<div class="story-steps">' +
           '<div class="story-step"><b>1. Live Threat Feeds</b><br><span style="color:' + (tiErr ? '#f87171' : '#34d399') + ';">' + tiOk + '/5 OK • ' + tiSkip + ' Skip • ' + tiErr + ' Err</span></div>' +
-          '<div class="story-step"><b>2. Triage Engine</b><br><span style="color:' + (audit.failover_used ? '#fbbf24' : '#34d399') + ';">' + esc(aiLabel) + '</span></div>' +
+          '<div class="story-step"><b>2. Triage Engine</b><br><span style="color:#34d399;">✓ ' + esc(aiLabel) + '</span></div>' +
           '<div class="story-step"><b>3. Push Alert</b><br>' + fmtOut(slackStep, 'Sent Live (' + (slackStep && slackStep.httpStatus || 200) + ')') + '</div>' +
           '<div class="story-step"><b>4. Incident / Task</b><br>' + fmtOut(jiraStep, jiraKey || 'Created') + ' / ' + fmtOut(linStep, linId || 'Created') + '</div>' +
         '</div>' +
@@ -1544,11 +1630,16 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
     // Orthogonal zero-overlap SVG wire helper (only routes through dedicated empty channels!)
     function buildCleanSvgWires(nodeStatusMap) {
       var stOf = function(id) { return (nodeStatusMap[id] && nodeStatusMap[id].state) || 'standby'; };
+      var inactive = { standby: 1, verified: 1, bypass: 1 };
       var wire = function(pathD, fromId, toId, forceType) {
         var sa = stOf(fromId), sb = stOf(toId);
         var cls = 'wf-wire';
-        if (sa !== 'standby' && sb !== 'standby') {
-          cls += (sb === 'fail') ? ' wire-fail' : (forceType === 'warn' || sb === 'warn') ? ' wire-warn' : ' wire-ok';
+        if (!inactive[sa] && !inactive[sb]) {
+          cls += (sb === 'fail' || sa === 'fail') ? ' wire-fail' : (forceType === 'warn' || sb === 'warn') ? ' wire-warn' : ' wire-ok';
+        } else if (sa === 'verified' || sb === 'verified') {
+          cls += ' wire-verified';
+        } else if (sa === 'bypass' || sb === 'bypass') {
+          cls += ' wire-bypass';
         } else {
           cls += ' wire-standby';
         }
@@ -1578,11 +1669,11 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
       lines.push(wire('M 734 224 L 756 224', 'If (Main AI Failed)', 'C — Parse AI + Build AUDIT'));
 
       // Failover branch: AI Gate bottom (653, 250) -> Backup AI top (653, 274)
-      lines.push(wire('M 653 250 L 653 274', 'If (Main AI Failed)', 'AI Investigation Gemini 2.5 Fallback', 'warn'));
+      lines.push(wire('M 653 250 L 653 274', 'If (Main AI Failed)', 'AI Investigation Gemini 2.5 Fallback'));
 
       // Both Parse Primary (837, 250) and Backup AI (653, 326) -> Gutter y=338 -> Summarizer top (101, 356)
       lines.push(wire('M 837 250 L 837 338 L 101 338 L 101 356', 'C — Parse AI + Build AUDIT', 'C — SOC Alert Summarizer v6 (Enterprise)'));
-      lines.push(wire('M 653 326 L 653 338 L 101 338 L 101 356', 'AI Investigation Gemini 2.5 Fallback', 'C — SOC Alert Summarizer v6 (Enterprise)', 'warn'));
+      lines.push(wire('M 653 326 L 653 338 L 101 338 L 101 356', 'AI Investigation Gemini 2.5 Fallback', 'C — SOC Alert Summarizer v6 (Enterprise)'));
 
       // Band 4 horizontal + CSV directly below Summarizer
       lines.push(wire('M 182 382 L 204 382', 'C — SOC Alert Summarizer v6 (Enterprise)', 'E — Dispatch Slack SecOps'));
@@ -1603,11 +1694,12 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
 
     function renderCanvas(data) {
       var target = data.executions.find(function(e) { return e.executionId === selectedExecId; }) || data.executions[0];
+      var sessionProof = computeSessionProof(data);
       var stepMap = getStepMap(target);
       var nodeStatusMap = {};
       GRAPH_NODES.forEach(function(n) {
         var st = stepMap[n.id] || (n.altNode && stepMap[n.altNode]);
-        nodeStatusMap[n.id] = classifyStep(st, n);
+        nodeStatusMap[n.id] = classifyStep(st, n, sessionProof);
       });
 
       var svgLines = buildCleanSvgWires(nodeStatusMap);
@@ -1634,20 +1726,40 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
       var connName = (inspectedStep && inspectedStep.platform) || (platDef && platDef.name) || selectedNodeName;
       var errLine = (inspectedStep && inspectedStep.error) ? ('<div style="margin-top:0.4rem;padding:0.4rem 0.6rem;background:rgba(239,68,68,0.16);border:1px solid rgba(239,68,68,0.45);border-radius:0.4rem;color:#fca5a5;font-size:0.74rem;font-family:JetBrains Mono,monospace;">✖ ' + esc(inspectedStep.error) + '</div>') : '';
 
+      var curExecId = target ? target.executionId : null;
+      var capBtns = [];
+      var addCapBtn = function(id, label) {
+        if (!id) return;
+        capBtns.push('<button class="cap-pill' + (curExecId === id ? ' active' : '') + '" data-exec-id="' + esc(id) + '" onclick="selectExecutionById(this.dataset.execId)">' + label + '</button>');
+      };
+      addCapBtn(sessionProof.attackExec, '✓ Main Pipeline');
+      addCapBtn(sessionProof.benignExec, '✓ Safe Filter');
+      addCapBtn(sessionProof.filterExec, '✓ Noise Dedup');
+      addCapBtn(sessionProof.backupOk, '✓ Backup L2 Active');
+      addCapBtn(sessionProof.dlqOk, '✓ Safety Backup Active');
+
+      var standbyNote = 'Click any scenario on the left to watch live HTTP responses, then click any node to inspect its payload.';
+      if (!inspectedStep && selNodeDef && selNodeDef.backup && sessionProof.backupOk) {
+        standbyNote = 'Backup L2 / Gemini is standing by in this run — verified GREEN (200 OK) in session run ' + sessionProof.backupOk + '. Click "✓ Backup L2 Active" above to view that run live.';
+      } else if (!inspectedStep && selNodeDef && selNodeDef.dlq && sessionProof.dlqOk) {
+        standbyNote = 'Safety Backup Sub-Workflow is armed & standing by in this run (0 errors triggered here) — verified GREEN in session run ' + sessionProof.dlqOk + '. Click "✓ Safety Backup Active" above to view that run live.';
+      }
+
       var inspectorHtml = '<div class="node-inspector">' +
         '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.38rem;flex-wrap:wrap;gap:0.4rem;">' +
           '<div style="font-size:0.8rem;font-weight:700;">🔎 Node Inspector: <span style="color:#60a5fa;">' + esc(selectedNodeName) + '</span></div>' +
-          '<div style="font-size:0.71rem;color:var(--muted);">Status: <b>' + esc(inspectedStep ? inspectedStep.status + (inspectedStep.httpStatus ? ' [' + inspectedStep.httpStatus + ']' : '') + ' (' + inspectedStep.durationMs + 'ms)' : 'Ready / Armed') + '</b></div>' +
+          '<div style="font-size:0.71rem;color:var(--muted);">Status: <b>' + esc(inspectedStep ? inspectedStep.status + (inspectedStep.httpStatus ? ' [' + inspectedStep.httpStatus + ']' : '') + ' (' + inspectedStep.durationMs + 'ms)' : ((nodeStatusMap[selectedNodeName] && nodeStatusMap[selectedNodeName].state === 'verified') ? 'Verified Healthy (Standby)' : 'Ready / Armed')) + '</b></div>' +
         '</div>' +
         '<div style="font-size:0.72rem;color:#cbd5e1;margin-bottom:0.4rem;overflow-wrap:anywhere;">' +
           '<b>Active Service:</b> ' + esc(connName) + ' • <b>Target:</b> <code>' + esc(connUrl) + '</code>' +
         '</div>' +
         errLine +
-        '<pre style="margin-top:0.45rem;">' + esc(inspectedData ? JSON.stringify(inspectedData, null, 2) : (inspectedStep ? JSON.stringify(inspectedStep, null, 2) : 'Click any scenario on the left to watch live HTTP responses, then click any node to inspect its payload.')) + '</pre>' +
+        '<pre style="margin-top:0.45rem;">' + esc(inspectedData ? JSON.stringify(inspectedData, null, 2) : (inspectedStep ? JSON.stringify(inspectedStep, null, 2) : standbyNote)) + '</pre>' +
       '</div>';
 
       var toolbarHtml = '<div class="canvas-toolbar">' +
-        '<div style="font-size:0.73rem;color:var(--muted);"><b>Green</b> = Live Verified • <b>Amber</b> = Filtered / Failover • <b>Red</b> = Caught Error • Click any box to inspect</div>' +
+        '<div style="font-size:0.73rem;color:var(--muted);"><b>Bright Green</b> = Active OK • <b>Soft Green</b> = Tested Ready • <b>Slate</b> = Bypassed/Filtered • <b>Amber</b> = Drill/Limit • <b>Red</b> = Error</div>' +
+        (capBtns.length ? ('<div class="cap-pills">' + capBtns.join('') + '</div>') : '') +
       '</div>';
 
       document.getElementById('tab-canvas').innerHTML = toolbarHtml +
@@ -1672,10 +1784,15 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
 
     function renderPlatforms(data) {
       var plats = data.platforms || [];
+      if (!autoProbeRequested && plats.some(function(p) { return p.probeStatus === 'untested'; })) {
+        autoProbeRequested = true;
+        fetch('/api/platforms/probe', { method: 'POST' }).then(function() { lastStateFingerprint = ''; return refresh(true); }).catch(function() {});
+      }
       var okCnt = plats.filter(function(p) { return p.probeStatus === 'ok'; }).length;
+      var testing = plats.some(function(p) { return p.probeStatus === 'untested'; });
       var pill = document.getElementById('platPill');
-      pill.textContent = '🔌 Connections: ' + okCnt + '/' + plats.length + ' Live';
-      pill.className = okCnt === plats.length ? 'pill' : 'pill pill-warn';
+      pill.textContent = testing ? ('🔌 Connections: Probing ' + plats.length + ' Sites...') : ('🔌 Connections: ' + okCnt + '/' + plats.length + ' Live');
+      pill.className = (okCnt === plats.length || testing) ? 'pill' : 'pill pill-warn';
 
       if (data.ntfyUrl) {
         document.getElementById('ntfyBox').innerHTML = 'Topic URL: <a href="' + esc(data.ntfyUrl) + '" target="_blank" rel="noopener noreferrer" style="color:#38bdf8;text-decoration:underline;">' + esc(data.ntfyUrl) + '</a>';
@@ -1887,6 +2004,12 @@ if (require.main === module) {
     console.log(` 📡 Live Public Push     : https://ntfy.sh/${ntfyTopic}`);
     console.log(' 💼 Made by Akash Jadon (https://akashworks.online)');
     console.log('═══════════════════════════════════════════════════════════════════════\n');
+
+    if (!server.useMockServices && process.env.DISABLE_STARTUP_PROBE !== 'true') {
+      probeAllPlatforms(env).then((probes) => {
+        server.platformProbes = probes;
+      }).catch(() => {});
+    }
 
     if (args.has('--open')) {
       const cmd = process.platform === 'darwin' ? `open "${dashUrl}"` : process.platform === 'win32' ? `start "" "${dashUrl}"` : `xdg-open "${dashUrl}"`;

@@ -184,6 +184,26 @@ class N8nWorkflowExecutor {
       };
     }
 
+    if (kind === 'ipquery') {
+      const risk = parsed.risk || {};
+      const isTor = Boolean(risk.is_tor);
+      const score = Math.min(100, Math.max(Number(risk.risk_score || 0), isTor ? 85 : (risk.is_proxy || risk.is_vpn ? 45 : 0)));
+      return {
+        data: {
+          ipAddress: parsed.ip || iocTarget,
+          abuseConfidenceScore: score,
+          isTor,
+          countryCode: parsed.location?.country_code || 'PUBLIC',
+          isp: parsed.isp?.isp || parsed.isp?.org || 'IPQuery Feed',
+          hostnames: [],
+          domain: null,
+          totalReports: isTor ? 25 : (risk.is_datacenter ? 2 : 0),
+          isPublic: true
+        },
+        ipqueryRaw: parsed
+      };
+    }
+
     if (kind === 'stopforumspam') {
       const ipObj = parsed.ip || {};
       const appears = Number(ipObj.appears || 0);
@@ -565,12 +585,33 @@ class N8nWorkflowExecutor {
       }
 
       try {
-        const resp = await fetch(url, {
-          method,
-          headers,
-          body: ['POST', 'PUT', 'PATCH'].includes(method) ? bodyStr : undefined,
-          signal: AbortSignal.timeout(timeout)
-        });
+        let resp;
+        try {
+          resp = await fetch(url, {
+            method,
+            headers,
+            body: ['POST', 'PUT', 'PATCH'].includes(method) ? bodyStr : undefined,
+            signal: AbortSignal.timeout(timeout)
+          });
+        } catch (firstErr) {
+          if (!canUseTiCache) throw firstErr;
+          await new Promise(r => setTimeout(r, 250));
+          try {
+            resp = await fetch(url, {
+              method,
+              headers,
+              body: ['POST', 'PUT', 'PATCH'].includes(method) ? bodyStr : undefined,
+              signal: AbortSignal.timeout(timeout)
+            });
+          } catch (retryErr) {
+            if (keylessNormalizer !== 'shodan' || !keylessTarget) throw retryErr;
+            const fbUrl = `https://api.ipquery.io/${encodeURIComponent(keylessTarget)}`;
+            resp = await fetch(fbUrl, { method: 'GET', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(timeout) });
+            keylessNormalizer = 'ipquery';
+            stepMeta.platform = 'IPQuery Live TI Fallback (Keyless)';
+            stepMeta.targetUrl = sanitizeUrl(fbUrl);
+          }
+        }
         const text = await resp.text();
         let parsed;
         try { parsed = JSON.parse(text); } catch { parsed = { body: text }; }

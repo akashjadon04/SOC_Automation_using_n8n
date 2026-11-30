@@ -475,40 +475,46 @@ async function appendDeadLetterGoogleSheets(env, rowValues, sheetName = 'DLQ_Fai
 
 async function probeHttp(url, options = {}) {
   const t0 = Date.now();
-  try {
-    const resp = await fetch(url, {
-      method: options.method || 'GET',
-      headers: options.headers || {},
-      body: options.body,
-      signal: AbortSignal.timeout(options.timeoutMs || 8500)
-    });
-    const text = await resp.text();
-    let parsed = null;
-    try { parsed = JSON.parse(text); } catch {}
-    let ok = resp.ok;
-    let err = null;
-    if (ok && parsed?.errors?.length && !parsed?.data?.issueCreate && !parsed?.data?.viewer) {
-      ok = false;
-      err = parsed.errors[0].message;
-    } else if (!ok) {
-      err = extractPlatformError(parsed, resp.status, text);
+  const maxAttempts = options.retryOnNetError === false ? 1 : 2;
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const resp = await fetch(url, {
+        method: options.method || 'GET',
+        headers: options.headers || {},
+        body: options.body,
+        signal: AbortSignal.timeout(options.timeoutMs || 8500)
+      });
+      const text = await resp.text();
+      let parsed = null;
+      try { parsed = JSON.parse(text); } catch {}
+      let ok = resp.ok;
+      let err = null;
+      if (ok && parsed?.errors?.length && !parsed?.data?.issueCreate && !parsed?.data?.viewer) {
+        ok = false;
+        err = parsed.errors[0].message;
+      } else if (!ok) {
+        err = extractPlatformError(parsed, resp.status, text);
+      }
+      return {
+        status: ok ? 'ok' : (resp.status === 401 || resp.status === 403 ? 'auth_error' : resp.status === 429 ? 'rate_limited' : 'error'),
+        httpStatus: resp.status,
+        durationMs: Date.now() - t0,
+        error: err,
+        targetUrl: sanitizeUrl(url)
+      };
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts) await new Promise(r => setTimeout(r, 250));
     }
-    return {
-      status: ok ? 'ok' : (resp.status === 401 || resp.status === 403 ? 'auth_error' : resp.status === 429 ? 'rate_limited' : 'error'),
-      httpStatus: resp.status,
-      durationMs: Date.now() - t0,
-      error: err,
-      targetUrl: sanitizeUrl(url)
-    };
-  } catch (err) {
-    return {
-      status: 'error',
-      httpStatus: null,
-      durationMs: Date.now() - t0,
-      error: `${err.cause?.code || err.name || 'NET_ERR'}: ${err.message}`,
-      targetUrl: sanitizeUrl(url)
-    };
   }
+  return {
+    status: 'error',
+    httpStatus: null,
+    durationMs: Date.now() - t0,
+    error: `${lastErr.cause?.code || lastErr.name || 'NET_ERR'}: ${lastErr.message}`,
+    targetUrl: sanitizeUrl(url)
+  };
 }
 
 async function probeAllPlatforms(env = {}) {
@@ -539,7 +545,10 @@ async function probeAllPlatforms(env = {}) {
         return { ...base, ...r };
       }
       if (keylessOk) {
-        const r = await probeHttp('https://internetdb.shodan.io/185.220.101.42');
+        let r = await probeHttp('https://internetdb.shodan.io/185.220.101.42');
+        if (r.status === 'error' && r.httpStatus === null) {
+          r = await probeHttp('https://api.ipquery.io/185.220.101.42');
+        }
         return { ...base, ...r };
       }
       return { ...base, ...(await probeHttp('https://api.abuseipdb.com/api/v2/check?ipAddress=8.8.8.8')) };
