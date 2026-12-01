@@ -630,12 +630,13 @@ class N8nWorkflowExecutor {
         let lastNetErr = null;
         for (let attempt = 1; attempt <= maxTries; attempt++) {
           const reqHeaders = attempt > 1 ? { Connection: 'close', ...headers } : headers;
+          const attemptTimeout = (attempt === 1 && maxTries > 1) ? Math.min(timeout, 6500) : timeout;
           try {
             const candidate = await fetch(url, {
               method,
               headers: reqHeaders,
               body: ['POST', 'PUT', 'PATCH'].includes(method) ? bodyStr : undefined,
-              signal: AbortSignal.timeout(timeout)
+              signal: AbortSignal.timeout(attemptTimeout)
             });
             if (isKeylessPublicHttp && [502, 503, 504].includes(candidate.status) && attempt < maxTries) {
               await new Promise(r => setTimeout(r, 350 * attempt));
@@ -874,6 +875,42 @@ class N8nWorkflowExecutor {
 
     try {
       while (queue.length > 0) {
+        if (queue.length > 1 && queue[0]?.nodeName?.startsWith('C — TI ')) {
+          const tiTasks = [];
+          while (queue.length > 0 && queue[0]?.nodeName?.startsWith('C — TI ')) {
+            tiTasks.push(queue.shift());
+          }
+          const resolved = await Promise.all(tiTasks.map(async (t) => {
+            const tNode = this.nodesByName.get(t.nodeName);
+            if (!tNode) return null;
+            const tOneStart = Date.now();
+            const res = await this._executeHttpNode(tNode, t.items, nodeOutputs, execId);
+            return { tNode, durationMs: Date.now() - tOneStart, res };
+          }));
+          for (const entry of resolved) {
+            if (!entry) continue;
+            const { tNode, durationMs, res } = entry;
+            lastNodeName = tNode.name;
+            nodeOutputs.set(tNode.name, res.items);
+            steps.push({
+              node: tNode.name,
+              type: tNode.type,
+              status: res.stepMeta.statusOverride || 'ok',
+              durationMs,
+              itemsOut: res.items.length,
+              platform: res.stepMeta.platform,
+              targetUrl: res.stepMeta.targetUrl,
+              httpStatus: res.stepMeta.httpStatus,
+              configured: res.stepMeta.configured,
+              error: res.stepMeta.error,
+              summary: res.stepMeta.summary,
+              timestamp: new Date().toISOString()
+            });
+            enqueueNext(tNode.name, 0, res.items);
+          }
+          continue;
+        }
+
         const task = queue.shift();
         const node = this.nodesByName.get(task.nodeName);
         if (!node) continue;
@@ -1214,22 +1251,40 @@ class N8nWorkflowExecutor {
       const partialOutputs = Object.fromEntries([...nodeOutputs.entries()].map(([k, v]) => [k, v.map(x => x.json)]));
       let dlqResult = null;
       if (this.errorWorkflow) {
-        const dlqExec = new N8nWorkflowExecutor(this.errorWorkflow, {
-          env: this.env,
-          store: this.store,
-          sharedGlobal: this.sharedGlobal
-        });
-        const dlqInput = {
-          execution: {
-            id: execId,
-            lastNodeExecuted: lastNodeName,
-            error: { message: err.message, stack: err.stack, node: { name: lastNodeName } },
-            data: partialOutputs
-          },
-          workflow: { id: this.workflow.id || 'soc-enterprise-soar-v2', name: this.workflow.name },
-          payload: initialPayload
-        };
-        dlqResult = await dlqExec.run(dlqInput, 'Error Trigger');
+        try {
+          const dlqExec = new N8nWorkflowExecutor(this.errorWorkflow, {
+            env: this.env,
+            store: this.store,
+            sharedGlobal: this.sharedGlobal
+          });
+          const dlqInput = {
+            execution: {
+              id: execId,
+              lastNodeExecuted: lastNodeName,
+              error: { message: err.message, stack: err.stack, node: { name: lastNodeName } },
+              data: partialOutputs
+            },
+            workflow: { id: this.workflow.id || 'soc-enterprise-soar-v2', name: this.workflow.name },
+            payload: initialPayload
+          };
+          dlqResult = await dlqExec.run(dlqInput, 'Error Trigger');
+        } catch (dlqErr) {
+          dlqResult = { ok: false, error: dlqErr.message, steps: [] };
+          if (this.store) {
+            this.store.insertDeadLetter({
+              id: `DLQ-FALLBACK-${Date.now()}`,
+              execution_id: execId,
+              workflow_id: this.workflow.id || 'soc-enterprise-soar-v2',
+              workflow_name: this.workflow.name || 'SOC L2 SOAR',
+              failed_node: lastNodeName,
+              error_message: `${err.message} | DLQ fallback error: ${dlqErr.message}`,
+              error_stack: err.stack || null,
+              retry_status: 'PENDING_RETRY',
+              raw_payload: JSON.stringify(initialPayload || {}).slice(0, 5000),
+              failed_at: new Date().toISOString()
+            });
+          }
+        }
       }
 
       return {

@@ -47,10 +47,10 @@ if (Array.isArray(raw)) {
 }
 
 // Explicit fault injection or corrupted payload check -> triggers Error Trigger Dead-Letter workflow
-if (body._simulate_error || raw.headers?.['x-simulate-fatal-error'] === 'true') {
+if (body && typeof body === 'object' && !Array.isArray(body) && (body._simulate_error || raw.headers?.['x-simulate-fatal-error'] === 'true')) {
   throw new Error(\`DLQ_FATAL: Simulated or corrupted payload error (\${body._simulate_error || 'header_fault_injection'})\`);
 }
-if (!body || typeof body !== 'object' || (!body.rule && !body.alert?.rule && !body.rule_id)) {
+if (!body || typeof body !== 'object' || Array.isArray(body) || (!body.rule && !body.alert?.rule && !body.rule_id)) {
   throw new Error('INTEGRITY_ERROR: Malformed SIEM payload — missing rule object or rule_id');
 }
 

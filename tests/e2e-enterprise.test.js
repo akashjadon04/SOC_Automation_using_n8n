@@ -221,6 +221,19 @@ test('End-to-End Enterprise Flow: Immediate ACK, 5x TI, Groq L2, Slack, Jira, Li
     assert.ok(stateJson.jiraIssues.length >= 3, 'Jira incidents created for TRUE_POSITIVE/failover flows');
     assert.ok(stateJson.linearIssues.length >= 3, 'Linear issues created across tour');
     assert.equal(stateJson.dlqRecords.length, 1, 'Dead-Letter queue captured corrupted payload in tour');
+
+    // Resilience check: broken JSON syntax, primitive 'null', and empty '{}' must hit DLQ cleanly without crashing
+    for (const [label, rawBody] of [['syntax', '{broken json'], ['null', 'null'], ['empty', '{}']]) {
+      const badRes = await fetch(`http://127.0.0.1:${server.port}/webhook/soc-ingest?wait=true`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: rawBody
+      });
+      assert.equal(badRes.status, 200, `Expected immediate ACK on bad payload (${label})`);
+      const badJson = await badRes.json();
+      assert.equal(badJson.execution.ok, false, `Bad payload (${label}) should route cleanly to DLQ`);
+      assert.equal(badJson.execution.dlqResult?.ok, true, `DLQ workflow must persist bad payload (${label})`);
+    }
   } finally {
     await server.stop();
     fs.rmSync(tmpLogs, { recursive: true, force: true });
@@ -477,6 +490,9 @@ test('Zero-Key Live Mode & Local L2 HTTP Engine: Configures all 13 endpoints wit
     const { extractPlatformError } = require('../src/platform-registry');
     const cleanHtmlErr = extractPlatformError({ body: '<!doctype html><html><head><title>Proxy Block</title></head><body>Protected by Sophos</body></html>' }, 502, '');
     assert.ok(cleanHtmlErr.includes('HTTP 502 Gateway HTML error') && !cleanHtmlErr.includes('<!doctype'), cleanHtmlErr);
+
+    const badDemo = await fetch(`http://127.0.0.1:${server.port}/api/demo/nonexistent_scenario`, { method: 'POST' });
+    assert.equal(badDemo.status, 400);
 
     // Verify SQLite incident desk persistence
     const key = server.store.nextSequenceKey('INC', 1000);

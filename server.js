@@ -248,6 +248,27 @@ class EnterpriseSOARServer {
           resolveAck({ ackRes: { statusCode: 200, body: { status: 'received', execution_id: execResult.executionId } }, finishedPromise });
         }
         return execResult;
+      }).catch((fatalErr) => {
+        const failRes = {
+          ok: false,
+          executionId: `exec-fatal-${Date.now()}`,
+          error: fatalErr?.message || 'Unexpected pipeline failure',
+          failedNode: 'Pipeline Orchestrator',
+          durationMs: 0,
+          steps: [],
+          outputs: {},
+          dlqResult: null,
+          receivedAt: new Date().toISOString()
+        };
+        this.executions.unshift(failRes);
+        if (this.executions.length > 100) this.executions.pop();
+        console.error(`[SOAR][FATAL] ${failRes.error}`);
+        resolveFinished(failRes);
+        if (!ackSent) {
+          ackSent = true;
+          resolveAck({ ackRes: { statusCode: 200, body: { status: 'caught_dlq', execution_id: failRes.executionId } }, finishedPromise });
+        }
+        return failRes;
       });
     });
   }
@@ -365,8 +386,21 @@ class EnterpriseSOARServer {
       return new Promise((resolve, reject) => {
         this.httpServer = http.createServer((req, res) => {
           const chunks = [];
-          req.on('data', c => chunks.push(c));
+          let bodyBytes = 0;
+          let aborted = false;
+          req.on('data', (c) => {
+            if (aborted) return;
+            bodyBytes += c.length;
+            if (bodyBytes > 2 * 1024 * 1024) {
+              aborted = true;
+              res.writeHead(413, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ ok: false, error: 'Payload exceeds 2MB limit' }));
+              return;
+            }
+            chunks.push(c);
+          });
           req.on('end', async () => {
+            if (aborted) return;
             const rawBody = Buffer.concat(chunks).toString('utf8');
             const url = new URL(req.url, `http://127.0.0.1:${this.port}`);
             const sendJson = (code, obj) => {
@@ -556,6 +590,9 @@ class EnterpriseSOARServer {
 
             if (req.method === 'POST' && url.pathname.startsWith('/api/demo/')) {
               const scenario = url.pathname.split('/').pop();
+              if (!['lsass', 'dos', 'benign', 'burst', 'failover', 'tour', 'corrupt'].includes(scenario)) {
+                return sendJson(400, { ok: false, error: `Unknown scenario '${scenario}'.` });
+              }
               try {
                 const resDemo = await this._runScenario(scenario);
                 return sendJson(200, resDemo);
@@ -610,7 +647,6 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Akash SOC Sentinel | Autonomous Incident Response</title>
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <style>
     :root {
       --bg: #070b12;
@@ -631,7 +667,7 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
         radial-gradient(circle at 12% 12%, rgba(59, 130, 246, 0.14), transparent 42%),
         radial-gradient(circle at 88% 88%, rgba(16, 185, 129, 0.08), transparent 42%);
       color: var(--text);
-      font-family: 'Plus Jakarta Sans', sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
       min-height: 100vh;
       display: flex;
       flex-direction: column;
@@ -1462,8 +1498,12 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
       var st = document.getElementById('actionStatus');
       var buttons = document.querySelectorAll('aside button');
       buttons.forEach(function(b) { b.disabled = true; });
-      st.textContent = 'Executing "' + scenario + '" against live endpoints...';
       var t0 = performance.now();
+      st.textContent = 'Executing "' + scenario + '" against live endpoints (0.0s)...';
+      var timer = setInterval(function() {
+        var sec = ((performance.now() - t0) / 1000).toFixed(1);
+        st.textContent = 'Executing "' + scenario + '" against live endpoints (' + sec + 's)...';
+      }, 400);
       try {
         var r = await fetch('/api/demo/' + scenario, { method: 'POST' });
         if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -1475,6 +1515,7 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
       } catch (err) {
         st.textContent = '✖ Error: ' + err.message;
       } finally {
+        clearInterval(timer);
         buttons.forEach(function(b) { b.disabled = false; });
       }
     }
@@ -2001,6 +2042,9 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
 </html>`;
 
 if (require.main === module) {
+  process.on('unhandledRejection', (reason) => {
+    console.error('[SOAR][WARN] Unhandled async rejection intercepted cleanly:', reason?.message || reason);
+  });
   const args = new Set(process.argv.slice(2));
   const server = new EnterpriseSOARServer();
   server.start().then(() => {
